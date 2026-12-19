@@ -296,8 +296,8 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
 
         # Preset dropdown
         row = layout.row()
-        row.operator("qwen4.create_graph_preset", icon='FILEBROWSER', text="Пресеты графов", 
-                     preset_type='MESH_GEN')
+        op = row.operator("qwen4.create_graph_preset", icon='FILEBROWSER', text="Пресеты графов")
+        op.preset_type = 'MESH_GEN'
         
         # Workspace button
         row = layout.row()
