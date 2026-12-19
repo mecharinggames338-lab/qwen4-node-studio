@@ -1,0 +1,18 @@
+schema_version = "1.0.0"
+
+id = "qwen4_node_studio"
+version = "1.0.0"
+name = "Qwen4 Comfy & Node Studio"
+tagline = "AI-powered node-based 3D content generation pipeline"
+maintainer = "Qwen4 Studio"
+type = "add-on"
+
+blender_version_min = "5.0.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+tags = ["Node", "3D View", "Pipeline", "AI"]
+
+[permissions]
+network = "Local LLM API access (127.0.0.1:8080) and bridge server (127.0.0.1:8081)"
+files = "Read/write scene data and export node trees"

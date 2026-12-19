@@ -1,0 +1,209 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""
+Qwen4 Comfy & Node Studio — Workspace manager.
+
+Creates a ComfyUI-style workspace:
+  Left  — 3D Viewport in Material Preview shading
+  Right — Node Editor set to Qwen4NodeTree
+  Panel — Run Graph button in the 3D Viewport sidebar
+"""
+
+import bpy
+
+from ..node_graph.tree import get_or_create_tree
+
+
+# ---------------------------------------------------------------------------
+# Operator: Create Qwen4 Workspace
+# ---------------------------------------------------------------------------
+
+class Qwen4_OT_create_workspace(bpy.types.Operator):
+    """Create the Qwen4 Comfy workspace layout."""
+    bl_idname = "qwen4.create_workspace"
+    bl_label = "Create Qwen4 Workspace"
+    bl_options = {'REGISTER'}
+
+    def execute(self, context):
+        window = context.window
+        if window is None:
+            self.report({'ERROR'}, "No window available")
+            return {'CANCELLED'}
+
+        screen = window.screen
+
+        # Ensure we have at least 2 areas
+        if len(screen.areas) < 2:
+            # Split the largest area
+            largest = max(screen.areas, key=lambda a: a.width * a.height)
+            rect = largest.rect.copy()
+            # Split vertically (left/right)
+            split_x = rect.x + rect.width * 0.5
+            new_rect = bpy.types.UVRect(
+                x=split_x, y=rect.y,
+                width=rect.width * 0.5, height=rect.height,
+            )
+            area_split = screen.areas.split(type='VERTICAL')
+            if area_split:
+                area_split.rect = new_rect
+
+        # Configure areas
+        areas = screen.areas
+        viewport_area = None
+        node_area = None
+
+        for area in areas:
+            if area.type == 'VIEW_3D':
+                if viewport_area is None:
+                    viewport_area = area
+                else:
+                    node_area = area
+            elif area.type == 'NODE_EDITOR':
+                if node_area is None:
+                    node_area = area
+
+        # If we don't have a node editor, convert one
+        if node_area is None and len(areas) >= 2:
+            # Use the second area
+            node_area = areas[1]
+            node_area.type = 'NODE_EDITOR'
+
+        if node_area is None:
+            self.report({'WARNING'}, "Could not set up Node Editor area")
+            return {'FINISHED'}
+
+        # Set up 3D Viewport
+        if viewport_area:
+            viewport_area.type = 'VIEW_3D'
+            for space in viewport_area.spaces:
+                if space.type == 'VIEW_3D':
+                    space.shading.type = 'MATERIAL'
+                    space.overlay.show_overlays = True
+
+        # Set up Node Editor
+        node_area.type = 'NODE_EDITOR'
+        for space in node_area.spaces:
+            if space.type == 'NODE_EDITOR':
+                # Create or get the Qwen4 tree
+                tree = get_or_create_tree("Qwen4Tree")
+                space.tree_type = 'Qwen4NodeTree'
+                space.node_tree = tree
+                space.node_tree.use_fake_user = True
+
+        # Update scene property
+        if hasattr(context.scene, 'qwen4_props'):
+            context.scene.qwen4_props.tree_name = "Qwen4Tree"
+
+        self.report({'INFO'}, "Qwen4 workspace created")
+        return {'FINISHED'}
+
+
+# ---------------------------------------------------------------------------
+# Operator: Create Template Graph
+# ---------------------------------------------------------------------------
+
+class Qwen4_OT_create_template_graph(bpy.types.Operator):
+    """Create a basic template graph with Prompt, SceneContext, LLM, ExecCode nodes."""
+    bl_idname = "qwen4.create_template_graph"
+    bl_label = "Create Template Graph"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        # Get or create the tree
+        tree = get_or_create_tree("Qwen4Tree")
+        
+        # Clear existing nodes and links
+        tree.nodes.clear()
+        tree.links.clear()
+        
+        # Create nodes with positions
+        prompt_node = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt_node.location = (-600, 0)
+        prompt_node.prompt_text = "Create a simple cube mesh"
+        
+        context_node = tree.nodes.new(type='Qwen4NodeSceneContext')
+        context_node.location = (-600, -200)
+        
+        llm_node = tree.nodes.new(type='Qwen4NodeLLM')
+        llm_node.location = (-200, 0)
+        
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (200, 0)
+        
+        # Create links
+        # Prompt -> LLM
+        tree.links.new(prompt_node.outputs["Prompt"], llm_node.inputs["Prompt"])
+        
+        # SceneContext -> LLM
+        tree.links.new(context_node.outputs["Context"], llm_node.inputs["Context"])
+        
+        # LLM -> ExecCode
+        tree.links.new(llm_node.outputs["Code"], exec_node.inputs["Code"])
+        
+        self.report({'INFO'}, "Template graph created with 4 nodes")
+        return {'FINISHED'}
+
+
+# ---------------------------------------------------------------------------
+# Panel: Qwen4 Run Graph (in 3D Viewport sidebar)
+# ---------------------------------------------------------------------------
+
+class Qwen4_PT_run_graph(bpy.types.Panel):
+    """Panel in the 3D Viewport sidebar for running the node graph."""
+    bl_label = "Qwen4 Node Studio"
+    bl_idname = "QWEN4_PT_run_graph"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "Qwen4"
+
+    @classmethod
+    def poll(cls, context):
+        """Only show panel when scene has qwen4_props."""
+        return hasattr(context.scene, 'qwen4_props')
+
+    def draw(self, context):
+        layout = self.layout
+
+        # Run button
+        row = layout.row()
+        row.scale_y = 1.5
+        row.operator("qwen4.run_graph", icon='PLAY', text="Run Graph")
+
+        # Template button
+        row = layout.row()
+        row.operator("qwen4.create_template_graph", icon='FILE_TEXT', text="Создать базовый граф (Шаблон)")
+
+        # Workspace button
+        row = layout.row()
+        row.operator("qwen4.create_workspace", icon='FORWARD', text="Setup Workspace")
+
+        # Tree info
+        tree = None
+        if hasattr(context.scene, 'qwen4_props'):
+            tree_name = context.scene.qwen4_props.tree_name
+            tree = bpy.data.node_groups.get(tree_name)
+
+        if tree:
+            box = layout.box()
+            box.label(text=f"Tree: {tree.name}", icon='NODETREE')
+            box.label(text=f"Nodes: {len(tree.nodes)}")
+            box.label(text=f"Links: {len(tree.links)}")
+        else:
+            layout.label(text="No Qwen4 tree found", icon='INFO')
+
+        # Bridge status
+        from ..bridge import live_sync
+        if live_sync._server is not None:
+            layout.label(text="Bridge: Running", icon='URL')
+        else:
+            layout.label(text="Bridge: Stopped", icon='URL')
+
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
+
+CLASSES = (
+    Qwen4_OT_create_workspace,
+    Qwen4_OT_create_template_graph,
+    Qwen4_PT_run_graph,
+)
