@@ -15,7 +15,6 @@ Object socket uses NodeSocketObject for native object references.
 
 import bpy
 
-
 # ---------------------------------------------------------------------------
 # Socket type definitions
 # ---------------------------------------------------------------------------

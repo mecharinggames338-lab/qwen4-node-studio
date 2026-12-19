@@ -10,9 +10,35 @@ Visual feedback via node.use_custom_color:
   ERROR   → red     (0.9, 0.1, 0.1)
 """
 
-import bpy
 import traceback
 from enum import Enum
+
+import bpy
+
+# ---------------------------------------------------------------------------
+# Socket value helpers (for object reference passing)
+# ---------------------------------------------------------------------------
+
+def _get_socket_value(socket):
+    """Read effective value: linked output first, else own default.
+    
+    Handles both string and object sockets correctly.
+    """
+    if socket is None:
+        return None
+    
+    # If socket has links, get value from the linked output
+    if socket.links:
+        from_socket = socket.links[0].from_socket
+        # Check if it's an object socket
+        if hasattr(from_socket, 'default_value'):
+            return from_socket.default_value
+        return None
+    
+    # Otherwise, use the socket's own default value
+    if hasattr(socket, 'default_value'):
+        return socket.default_value
+    return None
 
 
 class NodeStatus(Enum):
@@ -114,7 +140,7 @@ def execute_tree(tree, context=None):
             node.execute()
             _set_node_status(node, NodeStatus.DONE)
             results.append((node.name, NodeStatus.DONE, "OK"))
-        except Exception as e:
+        except Exception:
             _set_node_status(node, NodeStatus.ERROR)
             tb = traceback.format_exc()
             results.append((node.name, NodeStatus.ERROR, tb[:500]))

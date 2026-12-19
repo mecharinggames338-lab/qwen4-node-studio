@@ -27,12 +27,8 @@ bl_info = {
 
 import bpy
 
+from . import bridge, node_graph, ui
 from .utils import safe_register_class, safe_unregister_class
-
-from . import node_graph
-from . import bridge
-from . import ui
-
 
 # ---------------------------------------------------------------------------
 # Delayed bridge startup (bpy.context.scene is unavailable during register)
@@ -51,7 +47,7 @@ def _start_bridge_delayed():
         if hasattr(scene, 'qwen4_props'):
             port = scene.qwen4_props.bridge_port
     bridge.live_sync.start_server(port)
-    return None  # Don't repeat
+    # Don't repeat
 
 
 # ---------------------------------------------------------------------------

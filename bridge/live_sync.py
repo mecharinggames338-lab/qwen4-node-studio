@@ -12,14 +12,14 @@ Endpoints:
   GET  /status    — server health check
 """
 
-import bpy
 import json
-import threading
 import queue
+import threading
 import traceback
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
 
+import bpy
 
 # ---------------------------------------------------------------------------
 # Request queue (thread-safe)

@@ -9,8 +9,12 @@ AI / builder node graph.  Instances are created via
 
 import bpy
 
-from ..utils import safe_register_class, safe_unregister_class, safe_set_scene_property, safe_del_scene_property
-
+from ..utils import (
+    safe_del_scene_property,
+    safe_register_class,
+    safe_set_scene_property,
+    safe_unregister_class,
+)
 
 # ---------------------------------------------------------------------------
 # Node tree type

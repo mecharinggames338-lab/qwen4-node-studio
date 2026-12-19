@@ -9,16 +9,16 @@ Nodes:
   Qwen4NodeLLM           — sends prompt/context/image to local Basalt API
 """
 
-import bpy
-import json
 import base64
-import tempfile
+import json
 import os
-import urllib.request
+import tempfile
 import urllib.error
+import urllib.request
+
+import bpy
 
 from .sockets import SOCKET_TYPES
-
 
 # ---------------------------------------------------------------------------
 # Helpers

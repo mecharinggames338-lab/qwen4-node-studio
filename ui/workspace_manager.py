@@ -12,7 +12,6 @@ import bpy
 
 from ..node_graph.tree import get_or_create_tree
 
-
 # ---------------------------------------------------------------------------
 # Operator: Create Qwen4 Workspace
 # ---------------------------------------------------------------------------
@@ -144,8 +143,131 @@ class Qwen4_OT_create_template_graph(bpy.types.Operator):
 
 
 # ---------------------------------------------------------------------------
-# Panel: Qwen4 Run Graph (in 3D Viewport sidebar)
+# Operator: Create Graph Preset
 # ---------------------------------------------------------------------------
+
+class Qwen4_OT_create_graph_preset(bpy.types.Operator):
+    """Create a complex graph preset."""
+    bl_idname = "qwen4.create_graph_preset"
+    bl_label = "Create Graph Preset"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    preset_type: bpy.props.EnumProperty(
+        name="Preset",
+        description="Select graph preset",
+        items=[
+            ('MESH_GEN', "Генерация меша", "Generate mesh from prompt"),
+            ('GEONODES', "Процедурный Geometry Nodes", "Procedural Geometry Nodes"),
+            ('PBR_VISION', "PBR Материал + Визуальный контроль", "PBR material with visual feedback"),
+            ('GAMEDEV', "Полный GameDev-конвейер", "Full GameDev pipeline (Mesh -> UV/UCX -> Export)"),
+        ],
+        default='MESH_GEN',
+    )
+
+    def execute(self, context):
+        tree = get_or_create_tree("Qwen4Tree")
+        tree.nodes.clear()
+        tree.links.clear()
+
+        if self.preset_type == 'MESH_GEN':
+            self._create_mesh_gen_preset(tree)
+        elif self.preset_type == 'GEONODES':
+            self._create_geonodes_preset(tree)
+        elif self.preset_type == 'PBR_VISION':
+            self._create_pbr_vision_preset(tree)
+        elif self.preset_type == 'GAMEDEV':
+            self._create_gamedev_preset(tree)
+
+        self.report({'INFO'}, f"Preset '{self.preset_type}' created")
+        return {'FINISHED'}
+
+    def _create_mesh_gen_preset(self, tree):
+        """Prompt -> LLM -> ExecCode"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-600, 0)
+        prompt.prompt_text = "Create a simple mesh"
+
+        llm = tree.nodes.new(type='Qwen4NodeLLM')
+        llm.location = (-200, 0)
+
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (200, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], llm.inputs["Prompt"])
+        tree.links.new(llm.outputs["Code"], exec_node.inputs["Code"])
+
+    def _create_geonodes_preset(self, tree):
+        """Prompt + Context + Target -> GeoNodes -> ExecCode"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-800, 0)
+        prompt.prompt_text = "Create procedural geometry"
+
+        context = tree.nodes.new(type='Qwen4NodeSceneContext')
+        context.location = (-800, -200)
+
+        target = tree.nodes.new(type='Qwen4NodeSelectObject')
+        target.location = (-800, -400)
+
+        geonodes = tree.nodes.new(type='Qwen4NodeGeoNodes')
+        geonodes.location = (-400, 0)
+
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (0, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], geonodes.inputs["Prompt"])
+        tree.links.new(context.outputs["Context"], geonodes.inputs["Context"])
+        tree.links.new(target.outputs["Object"], geonodes.inputs["Target"])
+        tree.links.new(geonodes.outputs["Code"], exec_node.inputs["Code"])
+
+    def _create_pbr_vision_preset(self, tree):
+        """Prompt + Target -> ShaderPBR -> ExecCode -> VisionCritic"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-800, 0)
+        prompt.prompt_text = "Create PBR material"
+
+        target = tree.nodes.new(type='Qwen4NodeSelectObject')
+        target.location = (-800, -200)
+
+        shader = tree.nodes.new(type='Qwen4NodeShaderPBR')
+        shader.location = (-400, 0)
+
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (0, 0)
+
+        vision = tree.nodes.new(type='Qwen4NodeVisionCritic')
+        vision.location = (400, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], shader.inputs["Prompt"])
+        tree.links.new(target.outputs["Object"], shader.inputs["Target"])
+        tree.links.new(shader.outputs["Code"], exec_node.inputs["Code"])
+        tree.links.new(exec_node.outputs["Code"], vision.inputs["Code"])
+
+    def _create_gamedev_preset(self, tree):
+        """Prompt -> LLM -> ExecCode -> MeshPolish -> GameDevPrep -> BatchExport"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-1000, 0)
+        prompt.prompt_text = "Create game-ready mesh"
+
+        llm = tree.nodes.new(type='Qwen4NodeLLM')
+        llm.location = (-600, 0)
+
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (-200, 0)
+
+        polish = tree.nodes.new(type='Qwen4NodeMeshPolish')
+        polish.location = (200, 0)
+
+        gamedev = tree.nodes.new(type='Qwen4NodeGameDevPrep')
+        gamedev.location = (600, 0)
+
+        export = tree.nodes.new(type='Qwen4NodeBatchExport')
+        export.location = (1000, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], llm.inputs["Prompt"])
+        tree.links.new(llm.outputs["Code"], exec_node.inputs["Code"])
+        tree.links.new(exec_node.outputs["Code"], polish.inputs["Code"])
+        tree.links.new(polish.outputs["Target"], gamedev.inputs["Target"])
+        tree.links.new(gamedev.outputs["Target"], export.inputs["Target"])
 
 class Qwen4_PT_run_graph(bpy.types.Panel):
     """Panel in the 3D Viewport sidebar for running the node graph."""
@@ -172,6 +294,11 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         row = layout.row()
         row.operator("qwen4.create_template_graph", icon='FILE_TEXT', text="Создать базовый граф (Шаблон)")
 
+        # Preset dropdown
+        row = layout.row()
+        row.operator("qwen4.create_graph_preset", icon='FILEBROWSER', text="Пресеты графов", 
+                     preset_type='MESH_GEN')
+        
         # Workspace button
         row = layout.row()
         row.operator("qwen4.create_workspace", icon='FORWARD', text="Setup Workspace")
@@ -205,5 +332,6 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
 CLASSES = (
     Qwen4_OT_create_workspace,
     Qwen4_OT_create_template_graph,
+    Qwen4_OT_create_graph_preset,
     Qwen4_PT_run_graph,
 )

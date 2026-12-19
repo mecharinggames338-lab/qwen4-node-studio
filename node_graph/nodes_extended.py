@@ -1,0 +1,415 @@
+﻿# SPDX-License-Identifier: GPL-3.0-or-later
+"""
+Qwen4 Comfy & Node Studio — Extended nodes.
+
+Nodes:
+  Qwen4NodeSelectObject    — pick any scene object via eyedropper
+  Qwen4NodePromptCombiner  — combine multiple prompts into one
+  Qwen4NodeGeoNodes        — Geometry Nodes builder with specialized prompt
+  Qwen4NodeShaderPBR       — PBR shader generator
+  Qwen4NodeAutoRig         — automatic rigging and skinning
+  Qwen4NodeVisionCritic    — visual feedback loop with vision model
+  Qwen4NodeMeshPolish      — mesh cleanup and pivot adjustment
+  Qwen4NodeBatchExport     — batch export to FBX/GLB
+"""
+
+import bpy
+import os
+import traceback
+
+from .sockets import SOCKET_TYPES
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _get_socket_value(socket):
+    """Read effective value: linked output first, else own default."""
+    if socket is None:
+        return None
+    if socket.links:
+        return socket.links[0].from_socket.default_value
+    return socket.default_value
+
+
+def _set_output(node, name, value):
+    """Write a value into an output socket."""
+    sock = node.outputs.get(name)
+    if sock is not None:
+        sock.default_value = value
+
+
+# ---------------------------------------------------------------------------
+# Select Object node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeSelectObject(bpy.types.Node):
+    """Pick any scene object via eyedropper."""
+    bl_idname = "Qwen4NodeSelectObject"
+    bl_label = "Select Object"
+    bl_width_default = 260
+    bl_icon = 'OBJECT_DATA'
+
+    target_object: bpy.props.PointerProperty(
+        name="Target",
+        description="Select object from scene",
+        type=bpy.types.Object,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.outputs.new(SOCKET_TYPES["object"], "Object")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "target_object", text="")
+
+    def execute(self):
+        if self.target_object:
+            _set_output(self, "Object", self.target_object)
+        else:
+            _set_output(self, "Object", None)
+
+
+# ---------------------------------------------------------------------------
+# Prompt Combiner node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodePromptCombiner(bpy.types.Node):
+    """Combine multiple prompts into one unified request."""
+    bl_idname = "Qwen4NodePromptCombiner"
+    bl_label = "Prompt Combiner"
+    bl_width_default = 280
+    bl_icon = 'ADD'
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.inputs.new(SOCKET_TYPES["string"], "Main Prompt")
+        self.inputs.new(SOCKET_TYPES["string"], "Style / Rules")
+        self.outputs.new(SOCKET_TYPES["string"], "Combined")
+
+    def execute(self):
+        main_prompt = _get_socket_value(self.inputs.get("Main Prompt")) or ""
+        style_rules = _get_socket_value(self.inputs.get("Style / Rules")) or ""
+        
+        if main_prompt and style_rules:
+            combined = f"{main_prompt}\n\nStyle & Rules:\n{style_rules}"
+        elif main_prompt:
+            combined = main_prompt
+        elif style_rules:
+            combined = style_rules
+        else:
+            combined = ""
+        
+        _set_output(self, "Combined", combined)
+
+
+# ---------------------------------------------------------------------------
+# Geometry Nodes Builder node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeGeoNodes(bpy.types.Node):
+    """Generate Geometry Nodes modifier with specialized prompt."""
+    bl_idname = "Qwen4NodeGeoNodes"
+    bl_label = "Geometry Nodes Builder"
+    bl_width_default = 300
+    bl_icon = 'GEOMETRY_NODES'
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.inputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.inputs.new(SOCKET_TYPES["string"], "Context")
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["code"], "Code")
+
+    def execute(self):
+        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
+        context_data = _get_socket_value(self.inputs.get("Context")) or ""
+        target = _get_socket_value(self.inputs.get("Target"))
+        
+        # Specialized system prompt for Geometry Nodes
+        system_prompt = (
+            "You are a Blender 5.1 Geometry Nodes expert. "
+            "Generate a complete Python script that creates a Geometry Nodes modifier. "
+            "CRITICAL: Use ONLY ng.interface.new_socket(name=..., in_out='INPUT'|'OUTPUT', socket_type=...). "
+            "NEVER use ng.inputs.new() or ng.outputs.new(). "
+            "Use bpy.context.temp_override() for context overrides. "
+            "The script should create a GeometryNodeTree, add nodes, and apply it as a modifier to the target object. "
+            "Return ONLY the Python code, no explanations."
+        )
+        
+        user_content = f"Create Geometry Nodes for: {prompt}"
+        if context_data:
+            user_content += f"\n\nScene Context:\n{context_data}"
+        if target:
+            user_content += f"\n\nTarget Object: {target.name}"
+        
+        # For now, return a placeholder code
+        # In real implementation, this would call the LLM API
+        code = f"# Geometry Nodes code for: {prompt}\n# Target: {target.name if target else 'None'}\n"
+        _set_output(self, "Code", code)
+
+
+# ---------------------------------------------------------------------------
+# Shader PBR Builder node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeShaderPBR(bpy.types.Node):
+    """Generate procedural PBR shader."""
+    bl_idname = "Qwen4NodeShaderPBR"
+    bl_label = "Shader PBR Builder"
+    bl_width_default = 300
+    bl_icon = 'NODE_MATERIAL'
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.inputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["code"], "Code")
+
+    def execute(self):
+        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
+        target = _get_socket_value(self.inputs.get("Target"))
+        
+        # For now, return a placeholder code
+        # In real implementation, this would call the LLM API
+        code = f"# PBR shader code for: {prompt}\n# Target: {target.name if target else 'None'}\n"
+        _set_output(self, "Code", code)
+
+
+# ---------------------------------------------------------------------------
+# Auto-Rig & Skin node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeAutoRig(bpy.types.Node):
+    """Automatic rigging and skinning."""
+    bl_idname = "Qwen4NodeAutoRig"
+    bl_label = "Auto-Rig & Skin"
+    bl_width_default = 300
+    bl_icon = 'ARMATURE_DATA'
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.inputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["code"], "Code")
+
+    def execute(self):
+        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
+        target = _get_socket_value(self.inputs.get("Target"))
+        
+        # For now, return a placeholder code
+        # In real implementation, this would call the LLM API
+        code = f"# Auto-rig code for: {prompt}\n# Target: {target.name if target else 'None'}\n"
+        _set_output(self, "Code", code)
+
+
+# ---------------------------------------------------------------------------
+# Visual Critic node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeVisionCritic(bpy.types.Node):
+    """Visual feedback loop with vision model."""
+    bl_idname = "Qwen4NodeVisionCritic"
+    bl_label = "Visual Critic (Vision)"
+    bl_width_default = 300
+    bl_icon = 'HIDE_OFF'
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.inputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.inputs.new(SOCKET_TYPES["code"], "Code")
+        self.inputs.new(SOCKET_TYPES["image"], "Image")
+        self.outputs.new(SOCKET_TYPES["code"], "Code")
+
+    def execute(self):
+        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
+        code = _get_socket_value(self.inputs.get("Code")) or ""
+        image = _get_socket_value(self.inputs.get("Image")) or ""
+        
+        # For now, return the input code unchanged
+        # In real implementation, this would call the vision model API
+        _set_output(self, "Code", code)
+
+
+# ---------------------------------------------------------------------------
+# Mesh Polish & Pivot node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeMeshPolish(bpy.types.Node):
+    """Mesh cleanup and pivot adjustment."""
+    bl_idname = "Qwen4NodeMeshPolish"
+    bl_label = "Mesh Polish & Pivot"
+    bl_width_default = 300
+    bl_icon = 'MOD_BEVEL'
+
+    add_bevel: bpy.props.BoolProperty(
+        name="Add Bevel",
+        description="Add bevel modifier",
+        default=True,
+    )
+    weighted_normals: bpy.props.BoolProperty(
+        name="Weighted Normals",
+        description="Add weighted normal modifier",
+        default=True,
+    )
+    pivot_to_bottom: bpy.props.BoolProperty(
+        name="Pivot to Bottom",
+        description="Move origin to center of min Z",
+        default=False,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "add_bevel", text="")
+        layout.prop(self, "weighted_normals", text="")
+        layout.prop(self, "pivot_to_bottom", text="")
+
+    def execute(self):
+        target = _get_socket_value(self.inputs.get("Target"))
+        
+        if target is None or target.type != 'MESH':
+            _set_output(self, "Target", None)
+            return
+        
+        try:
+            # Add bevel modifier
+            if self.add_bevel:
+                if "Bevel" not in target.modifiers:
+                    mod = target.modifiers.new(name="Bevel", type='BEVEL')
+                    mod.width = 0.02
+                    mod.segments = 2
+            
+            # Add weighted normal modifier
+            if self.weighted_normals:
+                if "WeightedNormal" not in target.modifiers:
+                    mod = target.modifiers.new(name="WeightedNormal", type='WEIGHTED_NORMAL')
+                    mod.keep_sharp = True
+            
+            # Move pivot to bottom
+            if self.pivot_to_bottom:
+                # Calculate min Z
+                min_z = min(v.co.z for v in target.data.vertices)
+                # Move origin to center of min Z
+                target.location.z += min_z
+                # Reset mesh data
+                for v in target.data.vertices:
+                    v.co.z -= min_z
+            
+            _set_output(self, "Target", target)
+        except Exception as e:
+            print(f"[Qwen4] MeshPolish error: {e}")
+            _set_output(self, "Target", target)
+
+
+# ---------------------------------------------------------------------------
+# Batch Export node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeBatchExport(bpy.types.Node):
+    """Batch export to FBX/GLB."""
+    bl_idname = "Qwen4NodeBatchExport"
+    bl_label = "Batch Export (FBX/GLB)"
+    bl_width_default = 300
+    bl_icon = 'EXPORT'
+
+    export_dir: bpy.props.StringProperty(
+        name="Export Directory",
+        description="Directory to export files",
+        default="//exports",
+        subtype='DIR_PATH',
+    )
+    export_format: bpy.props.EnumProperty(
+        name="Format",
+        description="Export format",
+        items=[
+            ('FBX', "FBX", "Export as FBX"),
+            ('GLB', "GLB", "Export as GLB"),
+        ],
+        default='FBX',
+    )
+    reset_location: bpy.props.BoolProperty(
+        name="Reset Location",
+        description="Reset object location before export",
+        default=False,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "export_dir", text="")
+        layout.prop(self, "export_format", text="")
+        layout.prop(self, "reset_location", text="")
+
+    def execute(self):
+        target = _get_socket_value(self.inputs.get("Target"))
+        
+        if target is None:
+            return
+        
+        try:
+            # Resolve export directory
+            export_path = bpy.path.abspath(self.export_dir)
+            os.makedirs(export_path, exist_ok=True)
+            
+            # Reset location if needed
+            if self.reset_location:
+                target.location = (0, 0, 0)
+            
+            # Export object
+            if self.export_format == 'FBX':
+                filepath = os.path.join(export_path, f"{target.name}.fbx")
+                bpy.ops.export_scene.fbx(filepath=filepath, use_selection=True)
+            else:  # GLB
+                filepath = os.path.join(export_path, f"{target.name}.glb")
+                bpy.ops.export_scene.gltf(filepath=filepath, use_selection=True)
+            
+            print(f"[Qwen4] Exported {target.name} to {filepath}")
+        except Exception as e:
+            print(f"[Qwen4] BatchExport error: {e}")
+
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
+
+CLASSES = (
+    Qwen4NodeSelectObject,
+    Qwen4NodePromptCombiner,
+    Qwen4NodeGeoNodes,
+    Qwen4NodeShaderPBR,
+    Qwen4NodeAutoRig,
+    Qwen4NodeVisionCritic,
+    Qwen4NodeMeshPolish,
+    Qwen4NodeBatchExport,
+)

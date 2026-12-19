@@ -10,21 +10,20 @@ All registration is idempotent — safe to call multiple times.
 
 import bpy
 
-from ..utils import safe_register_class, safe_unregister_class, safe_set_scene_property, safe_del_scene_property
-
-from . import sockets
-from . import tree
-from . import nodes_ai
-from . import nodes_builders
-from . import executor
-
+from ..utils import (
+    safe_del_scene_property,
+    safe_register_class,
+    safe_set_scene_property,
+    safe_unregister_class,
+)
+from . import executor, nodes_ai, nodes_builders, nodes_extended, sockets, tree
 
 # ---------------------------------------------------------------------------
 # Node categories for Shift+A menu (Blender 5.1 compatible)
 # ---------------------------------------------------------------------------
 
 def _add_qwen4_nodes_to_menu(self, context):
-    """Add Qwen4 nodes to the NODE_MT_add menu."""
+    """Add Qwen4 nodes to the NODE_MT_add menu with submenus."""
     # Check if we're in a Qwen4NodeTree
     if not hasattr(context, 'space_data'):
         return
@@ -37,25 +36,38 @@ def _add_qwen4_nodes_to_menu(self, context):
     layout.separator()
     layout.label(text="Qwen4 Nodes", icon='NODETREE')
     
-    # AI nodes
-    op = layout.operator("node.add_node", text="Prompt", icon='TEXT')
-    op.type = "Qwen4NodePrompt"
+    # Submenu 1: Input & Context
+    box = layout.box()
+    box.label(text="Input & Context", icon='EVENT_RETURN')
+    row = box.row()
+    row.operator("node.add_node", text="Prompt", icon='TEXT').type = "Qwen4NodePrompt"
+    row.operator("node.add_node", text="Prompt Combiner", icon='ADD').type = "Qwen4NodePromptCombiner"
+    row = box.row()
+    row.operator("node.add_node", text="Select Object", icon='OBJECT_DATA').type = "Qwen4NodeSelectObject"
+    row.operator("node.add_node", text="Scene Context", icon='OUTLINER_OB_EMPTY').type = "Qwen4NodeSceneContext"
+    row.operator("node.add_node", text="Viewport Vision", icon='VIEW3D').type = "Qwen4NodeViewportVision"
     
-    op = layout.operator("node.add_node", text="Scene Context", icon='OUTLINER_OB_EMPTY')
-    op.type = "Qwen4NodeSceneContext"
+    # Submenu 2: AI Generators
+    box = layout.box()
+    box.label(text="AI Generators", icon='URL')
+    row = box.row()
+    row.operator("node.add_node", text="LLM General", icon='URL').type = "Qwen4NodeLLM"
+    row.operator("node.add_node", text="Geometry Nodes Builder", icon='GEOMETRY_NODES').type = "Qwen4NodeGeoNodes"
+    row = box.row()
+    row.operator("node.add_node", text="Shader PBR Builder", icon='NODE_MATERIAL').type = "Qwen4NodeShaderPBR"
+    row.operator("node.add_node", text="Auto-Rig & Skin", icon='ARMATURE_DATA').type = "Qwen4NodeAutoRig"
+    row = box.row()
+    row.operator("node.add_node", text="Visual Critic", icon='HIDE_OFF').type = "Qwen4NodeVisionCritic"
     
-    op = layout.operator("node.add_node", text="Viewport Vision", icon='VIEW3D')
-    op.type = "Qwen4NodeViewportVision"
-    
-    op = layout.operator("node.add_node", text="LLM Generator", icon='URL')
-    op.type = "Qwen4NodeLLM"
-    
-    # Builder nodes
-    op = layout.operator("node.add_node", text="Execute Code", icon='PLAY')
-    op.type = "Qwen4NodeExecCode"
-    
-    op = layout.operator("node.add_node", text="GameDev Prep", icon='MOD_ARRAY')
-    op.type = "Qwen4NodeGameDevPrep"
+    # Submenu 3: Mesh & Pipeline
+    box = layout.box()
+    box.label(text="Mesh & Pipeline", icon='MOD_ARRAY')
+    row = box.row()
+    row.operator("node.add_node", text="Execute Code", icon='PLAY').type = "Qwen4NodeExecCode"
+    row.operator("node.add_node", text="Mesh Polish & Pivot", icon='MOD_BEVEL').type = "Qwen4NodeMeshPolish"
+    row = box.row()
+    row.operator("node.add_node", text="GameDev Prep", icon='MOD_ARRAY').type = "Qwen4NodeGameDevPrep"
+    row.operator("node.add_node", text="Batch Export", icon='EXPORT').type = "Qwen4NodeBatchExport"
 
 
 def register():
@@ -77,11 +89,15 @@ def register():
     for cls in nodes_builders.CLASSES:
         safe_register_class(cls)
 
-    # 5. Executor
+    # 5. Extended nodes
+    for cls in nodes_extended.CLASSES:
+        safe_register_class(cls)
+
+    # 6. Executor
     for cls in executor.CLASSES:
         safe_register_class(cls)
     
-    # 6. Add nodes to NODE_MT_add menu
+    # 7. Add nodes to NODE_MT_add menu
     bpy.types.NODE_MT_add.append(_add_qwen4_nodes_to_menu)
 
 
@@ -94,19 +110,23 @@ def unregister():
     for cls in reversed(executor.CLASSES):
         safe_unregister_class(cls)
 
-    # 2. Builder nodes
+    # 2. Extended nodes
+    for cls in reversed(nodes_extended.CLASSES):
+        safe_unregister_class(cls)
+
+    # 3. Builder nodes
     for cls in reversed(nodes_builders.CLASSES):
         safe_unregister_class(cls)
 
-    # 3. AI nodes
+    # 4. AI nodes
     for cls in reversed(nodes_ai.CLASSES):
         safe_unregister_class(cls)
 
-    # 4. Tree type + scene props
+    # 5. Tree type + scene props
     safe_del_scene_property("qwen4_props")
     for cls in reversed(tree.CLASSES):
         safe_unregister_class(cls)
 
-    # 5. Sockets
+    # 6. Sockets
     for cls in reversed(sockets.CLASSES):
         safe_unregister_class(cls)

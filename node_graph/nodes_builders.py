@@ -7,12 +7,12 @@ Nodes:
   Qwen4NodeGameDevPrep— Smart UV, normals, Color ID, UCX_ collision
 """
 
-import bpy
-import bmesh
 import traceback
 
-from .sockets import SOCKET_TYPES
+import bmesh
+import bpy
 
+from .sockets import SOCKET_TYPES
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -94,7 +94,7 @@ class Qwen4NodeExecCode(bpy.types.Node):
         try:
             exec(code, namespace)
             return True, ""
-        except Exception as e:
+        except Exception:
             tb = traceback.format_exc()
             return False, tb
 
