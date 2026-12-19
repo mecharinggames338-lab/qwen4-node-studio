@@ -63,6 +63,9 @@ class Qwen4NodePrompt(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 320
+        self.use_custom_color = True
+        self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["string"], "Prompt")
 
     def draw_buttons(self, context, layout):
@@ -94,10 +97,13 @@ class Qwen4NodeSceneContext(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["context"], "Context")
 
     def draw_buttons(self, context, layout):
-        layout.prop(self, "include_selected", text="")
+        layout.prop(self, "include_selected", text="Selected Only")
 
     def execute(self):
         scene = bpy.context.scene
@@ -159,6 +165,9 @@ class Qwen4NodeViewportVision(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["image"], "Image")
 
     def draw_buttons(self, context, layout):
@@ -308,6 +317,9 @@ class Qwen4NodeLLM(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 320
+        self.use_custom_color = True
+        self.color = (0.32, 0.20, 0.42)
         self.inputs.new(SOCKET_TYPES["string"], "Prompt")
         self.inputs.new(SOCKET_TYPES["context"], "Context")
         self.inputs.new(SOCKET_TYPES["image"], "Image")

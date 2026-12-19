@@ -70,13 +70,16 @@ class Qwen4NodeExecCode(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
         self.inputs.new(SOCKET_TYPES["code"], "Code")
         self.outputs.new(SOCKET_TYPES["string"], "Result")
         self.outputs.new(SOCKET_TYPES["string"], "Log")
 
     def draw_buttons(self, context, layout):
         layout.prop(self, "max_retries", text="Retries")
-        layout.prop(self, "save_to_text", text="")
+        layout.prop(self, "save_to_text", text="Save to Text")
         if self.last_error:
             box = layout.box()
             box.label(text="Error:", icon='ERROR')
@@ -165,15 +168,18 @@ class Qwen4NodeGameDevPrep(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
         self.inputs.new(SOCKET_TYPES["object"], "Object")
         self.outputs.new(SOCKET_TYPES["string"], "Result")
 
     def draw_buttons(self, context, layout):
         col = layout.column(align=True)
-        col.prop(self, "do_smart_uv", text="")
-        col.prop(self, "do_normals", text="")
-        col.prop(self, "do_color_id", text="")
-        col.prop(self, "do_collision", text="")
+        col.prop(self, "do_smart_uv", text="Smart UV")
+        col.prop(self, "do_normals", text="Recalc Normals")
+        col.prop(self, "do_color_id", text="Color ID")
+        col.prop(self, "do_collision", text="UCX Collision")
         if self.do_smart_uv:
             layout.prop(self, "uv_island_margin", text="UV Margin")
         if self.last_error:

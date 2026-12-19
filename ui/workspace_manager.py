@@ -160,6 +160,10 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
             ('GEONODES', "Процедурный Geometry Nodes", "Procedural Geometry Nodes"),
             ('PBR_VISION', "PBR Материал + Визуальный контроль", "PBR material with visual feedback"),
             ('GAMEDEV', "Полный GameDev-конвейер", "Full GameDev pipeline (Mesh -> UV/UCX -> Export)"),
+            ('RIGGING', "Аврриггинг скелета", "Auto-rigging with skeleton generation"),
+            ('SHADER_ONLY', "Только шейдер", "Shader generation without vision feedback"),
+            ('FULL_PIPELINE', "Полный конвейер с контролем", "Full pipeline with visual feedback loop"),
+            ('QUICK_MESH', "Быстрый меш", "Quick mesh generation without context"),
         ],
         default='MESH_GEN',
     )
@@ -177,6 +181,14 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
             self._create_pbr_vision_preset(tree)
         elif self.preset_type == 'GAMEDEV':
             self._create_gamedev_preset(tree)
+        elif self.preset_type == 'RIGGING':
+            self._create_rigging_preset(tree)
+        elif self.preset_type == 'SHADER_ONLY':
+            self._create_shader_only_preset(tree)
+        elif self.preset_type == 'FULL_PIPELINE':
+            self._create_full_pipeline_preset(tree)
+        elif self.preset_type == 'QUICK_MESH':
+            self._create_quick_mesh_preset(tree)
 
         self.report({'INFO'}, f"Preset '{self.preset_type}' created")
         return {'FINISHED'}
@@ -268,6 +280,90 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
         tree.links.new(exec_node.outputs["Code"], polish.inputs["Code"])
         tree.links.new(polish.outputs["Target"], gamedev.inputs["Target"])
         tree.links.new(gamedev.outputs["Target"], export.inputs["Target"])
+
+    def _create_rigging_preset(self, tree):
+        """Prompt + Target -> AutoRig -> ExecCode"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-600, 0)
+        prompt.prompt_text = "Create skeleton and bind mesh"
+
+        target = tree.nodes.new(type='Qwen4NodeSelectObject')
+        target.location = (-600, -200)
+
+        autorig = tree.nodes.new(type='Qwen4NodeAutoRig')
+        autorig.location = (-200, 0)
+
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (200, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], autorig.inputs["Prompt"])
+        tree.links.new(target.outputs["Object"], autorig.inputs["Target"])
+        tree.links.new(autorig.outputs["Code"], exec_node.inputs["Code"])
+
+    def _create_shader_only_preset(self, tree):
+        """Prompt + Target -> ShaderPBR -> ExecCode"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-600, 0)
+        prompt.prompt_text = "Create PBR shader"
+
+        target = tree.nodes.new(type='Qwen4NodeSelectObject')
+        target.location = (-600, -200)
+
+        shader = tree.nodes.new(type='Qwen4NodeShaderPBR')
+        shader.location = (-200, 0)
+
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (200, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], shader.inputs["Prompt"])
+        tree.links.new(target.outputs["Object"], shader.inputs["Target"])
+        tree.links.new(shader.outputs["Code"], exec_node.inputs["Code"])
+
+    def _create_full_pipeline_preset(self, tree):
+        """Prompt + Context -> LLM -> ExecCode -> VisionCritic -> MeshPolish -> BatchExport"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-1000, 0)
+        prompt.prompt_text = "Create and refine mesh"
+
+        context = tree.nodes.new(type='Qwen4NodeSceneContext')
+        context.location = (-1000, -200)
+
+        llm = tree.nodes.new(type='Qwen4NodeLLM')
+        llm.location = (-600, 0)
+
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (-200, 0)
+
+        vision = tree.nodes.new(type='Qwen4NodeVisionCritic')
+        vision.location = (200, 0)
+
+        polish = tree.nodes.new(type='Qwen4NodeMeshPolish')
+        polish.location = (600, 0)
+
+        export = tree.nodes.new(type='Qwen4NodeBatchExport')
+        export.location = (1000, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], llm.inputs["Prompt"])
+        tree.links.new(context.outputs["Context"], llm.inputs["Context"])
+        tree.links.new(llm.outputs["Code"], exec_node.inputs["Code"])
+        tree.links.new(exec_node.outputs["Result"], vision.inputs["Code"])
+        tree.links.new(vision.outputs["Code"], polish.inputs["Target"])
+        tree.links.new(polish.outputs["Target"], export.inputs["Target"])
+
+    def _create_quick_mesh_preset(self, tree):
+        """Prompt -> LLM -> ExecCode (minimal)"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-400, 0)
+        prompt.prompt_text = "Create a cube"
+
+        llm = tree.nodes.new(type='Qwen4NodeLLM')
+        llm.location = (0, 0)
+
+        exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+        exec_node.location = (400, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], llm.inputs["Prompt"])
+        tree.links.new(llm.outputs["Code"], exec_node.inputs["Code"])
 
 class Qwen4_PT_run_graph(bpy.types.Panel):
     """Panel in the 3D Viewport sidebar for running the node graph."""

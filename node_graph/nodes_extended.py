@@ -15,7 +15,6 @@ Nodes:
 
 import bpy
 import os
-import traceback
 
 from .sockets import SOCKET_TYPES
 
@@ -62,6 +61,9 @@ class Qwen4NodeSelectObject(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["object"], "Object")
 
     def draw_buttons(self, context, layout):
@@ -90,6 +92,9 @@ class Qwen4NodePromptCombiner(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.28, 0.42)
         self.inputs.new(SOCKET_TYPES["string"], "Main Prompt")
         self.inputs.new(SOCKET_TYPES["string"], "Style / Rules")
         self.outputs.new(SOCKET_TYPES["string"], "Combined")
@@ -126,6 +131,9 @@ class Qwen4NodeGeoNodes(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.32, 0.2, 0.42)
         self.inputs.new(SOCKET_TYPES["string"], "Prompt")
         self.inputs.new(SOCKET_TYPES["string"], "Context")
         self.inputs.new(SOCKET_TYPES["object"], "Target")
@@ -175,6 +183,9 @@ class Qwen4NodeShaderPBR(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.32, 0.2, 0.42)
         self.inputs.new(SOCKET_TYPES["string"], "Prompt")
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
@@ -205,6 +216,9 @@ class Qwen4NodeAutoRig(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.32, 0.2, 0.42)
         self.inputs.new(SOCKET_TYPES["string"], "Prompt")
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
@@ -235,6 +249,9 @@ class Qwen4NodeVisionCritic(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.32, 0.2, 0.42)
         self.inputs.new(SOCKET_TYPES["string"], "Prompt")
         self.inputs.new(SOCKET_TYPES["code"], "Code")
         self.inputs.new(SOCKET_TYPES["image"], "Image")
@@ -282,13 +299,16 @@ class Qwen4NodeMeshPolish(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
     def draw_buttons(self, context, layout):
-        layout.prop(self, "add_bevel", text="")
-        layout.prop(self, "weighted_normals", text="")
-        layout.prop(self, "pivot_to_bottom", text="")
+        layout.prop(self, "add_bevel", text="Bevel")
+        layout.prop(self, "weighted_normals", text="Weighted Normals")
+        layout.prop(self, "pivot_to_bottom", text="Pivot to Bottom")
 
     def execute(self):
         target = _get_socket_value(self.inputs.get("Target"))
@@ -364,12 +384,15 @@ class Qwen4NodeBatchExport(bpy.types.Node):
         return ntree.bl_idname == "Qwen4NodeTree"
 
     def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
         self.inputs.new(SOCKET_TYPES["object"], "Target")
 
     def draw_buttons(self, context, layout):
         layout.prop(self, "export_dir", text="")
         layout.prop(self, "export_format", text="")
-        layout.prop(self, "reset_location", text="")
+        layout.prop(self, "reset_location", text="Reset Location")
 
     def execute(self):
         target = _get_socket_value(self.inputs.get("Target"))
