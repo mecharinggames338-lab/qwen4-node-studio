@@ -881,6 +881,306 @@ class Qwen4NodeTextureBaker(bpy.types.Node):
 
 
 # ---------------------------------------------------------------------------
+# Batch Variants (Loop) node
+# ---------------------------------------------------------------------------
+
+_VARIANT_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 Python scripting expert. "
+    "Generate a complete Python script that creates a new mesh object. "
+    "The script must use bpy.data.meshes.new(), bpy.data.objects.new(), "
+    "and link the object to the scene collection. "
+    "Use bpy.context.temp_override() for context overrides. "
+    "All bpy operations must run at the top level of the script. "
+    "Do NOT use viewport/UI operators. Only use data-API operations. "
+    "Do NOT delete existing objects. "
+    "Return ONLY the Python code, no explanations."
+)
+
+
+class Qwen4NodeVariantLoop(bpy.types.Node):
+    """Generate multiple unique object variants in a loop.
+
+    Iterates ``variant_count`` times, each time requesting a unique variation
+    from the LLM (with an offset along X and a unique name suffix), executing
+    the generated code immediately, and tracking the last created object.
+    """
+    bl_idname = "Qwen4NodeVariantLoop"
+    bl_label = "Batch Variants (Loop)"
+    bl_width_default = 300
+    bl_icon = 'MOD_ARRAY'
+
+    variant_count: bpy.props.IntProperty(
+        name="Variants",
+        description="Number of variants to generate",
+        default=3,
+        min=2,
+        max=6,
+    )
+    spacing_x: bpy.props.FloatProperty(
+        name="Spacing X",
+        description="X-axis offset between variants",
+        default=2.5,
+    )
+    api_url: bpy.props.StringProperty(
+        name="API URL",
+        description="OpenAI-compatible chat completions endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        subtype='NONE',
+    )
+    model_name: bpy.props.StringProperty(
+        name="Model",
+        default="qwen4",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 300
+        self.use_custom_color = True
+        self.color = (0.32, 0.20, 0.42)
+        self.inputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.inputs.new(SOCKET_TYPES["context"], "Context")
+        self.outputs.new(SOCKET_TYPES["object"], "LastObject")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "variant_count", text="Variants")
+        layout.prop(self, "spacing_x", text="Spacing X")
+        layout.prop(self, "api_url", text="URL")
+        layout.prop(self, "model_name", text="Model")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
+    def async_run(self):
+        """Generator: yields AsyncLLMTask for each variant in the loop."""
+        self.last_error = ""
+        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
+        context_data = _get_socket_value(self.inputs.get("Context")) or ""
+
+        api_url = self.api_url
+        model_name = self.model_name
+        last_obj = None
+
+        for i in range(self.variant_count):
+            var_name = f"_Var{i + 1:02d}"
+            offset_x = i * self.spacing_x
+
+            # Build per-variant prompt
+            variant_prompt = (
+                f"{prompt}\n\n"
+                f"IMPORTANT: Name the new object '{var_name}' and offset it "
+                f"along the X axis by {offset_x:.2f} units "
+                f"(set obj.location.x = {offset_x:.2f}). "
+                f"This is variant {i + 1} of {self.variant_count}."
+            )
+            user_content = variant_prompt
+            if context_data:
+                user_content += f"\n\nScene Context:\n{context_data}"
+
+            print(f"[Qwen4 VariantLoop] Generating variant {i + 1}/{self.variant_count}")
+
+            task = AsyncLLMTask(
+                lambda _uc=user_content: generate_code(
+                    _VARIANT_SYSTEM_PROMPT, _uc, api_url, model_name,
+                )
+            )
+            completed = yield task
+
+            if completed.error is not None:
+                err = completed.error
+                if isinstance(err, urllib.error.URLError):
+                    self.last_error = f"Connection error: {err.reason}"
+                    print(f"[Qwen4 VariantLoop] Connection error: {err.reason}")
+                else:
+                    self.last_error = str(err)
+                    print(f"[Qwen4 VariantLoop] Error: {err}")
+                continue
+
+            code = completed.code or ""
+            if not code:
+                self.last_error = "Empty response from LLM"
+                continue
+
+            # Execute the generated code immediately
+            try:
+                exec(code, {"bpy": bpy})  # noqa: S102
+                # Find the newly created object
+                new_obj = bpy.data.objects.get(var_name)
+                if new_obj is None:
+                    # Fallback: find the most recently added object
+                    new_obj = bpy.context.view_layer.objects.active
+                if new_obj is not None:
+                    last_obj = new_obj
+                    print(f"[Qwen4 VariantLoop] Created: {new_obj.name}")
+                else:
+                    print(f"[Qwen4 VariantLoop] Variant {i + 1}: no object found")
+            except Exception as e:  # noqa: BLE001
+                self.last_error = f"Exec error (variant {i + 1}): {e}"
+                print(f"[Qwen4 VariantLoop] Exec error: {e}")
+
+        _set_output(self, "LastObject", last_obj)
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
+
+
+# ---------------------------------------------------------------------------
+# AI Animation & Keyframes node
+# ---------------------------------------------------------------------------
+
+_ANIMATION_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 animation expert. "
+    "Generate a complete Python script that creates keyframe animations. "
+    "For armatures: use pose.bones['BoneName'].keyframe_insert(data_path='rotation_euler', frame=N) "
+    "or data_path='location'. "
+    "For mesh/empty objects: use obj.keyframe_insert(data_path='location', frame=N) or "
+    "data_path='rotation_euler'. "
+    "To loop an animation, after inserting keyframes add a CYCLES F-Curve modifier: "
+    "for fc in obj.animation_data.action.fcurves: fc.modifiers.new(type='CYCLES'). "
+    "Use bpy.context.temp_override() for context overrides. "
+    "All bpy operations must run at the top level of the script. "
+    "Do NOT use viewport/UI operators. Only use data-API operations. "
+    "Do NOT delete existing objects. "
+    "Return ONLY the Python code, no explanations."
+)
+
+
+class Qwen4NodeAnimator(bpy.types.Node):
+    """Generate animation keyframes via LLM.
+
+    Sends a specialized animation prompt to the LLM, receives a Python script
+    that inserts keyframes (``keyframe_insert``) on the target object or its
+    armature bones, and optionally adds a ``CYCLES`` F-Curve modifier for
+    looping.
+    """
+    bl_idname = "Qwen4NodeAnimator"
+    bl_label = "AI Animation & Keyframes"
+    bl_width_default = 300
+    bl_icon = 'ANIM'
+
+    frame_start: bpy.props.IntProperty(
+        name="Frame Start",
+        description="Start frame for the animation",
+        default=1,
+    )
+    frame_end: bpy.props.IntProperty(
+        name="Frame End",
+        description="End frame for the animation",
+        default=120,
+    )
+    loop_anim: bpy.props.BoolProperty(
+        name="Зациклить (Cycles)",
+        description="Add CYCLES F-Curve modifier for looping",
+        default=True,
+    )
+    api_url: bpy.props.StringProperty(
+        name="API URL",
+        description="OpenAI-compatible chat completions endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        subtype='NONE',
+    )
+    model_name: bpy.props.StringProperty(
+        name="Model",
+        default="qwen4",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 300
+        self.use_custom_color = True
+        self.color = (0.32, 0.20, 0.42)
+        self.inputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["code"], "Code")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "frame_start", text="Start")
+        layout.prop(self, "frame_end", text="End")
+        layout.prop(self, "loop_anim", text="Loop (Cycles)")
+        layout.prop(self, "api_url", text="URL")
+        layout.prop(self, "model_name", text="Model")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
+    def async_run(self):
+        """Generator: yields an AsyncLLMTask for the animation code."""
+        self.last_error = ""
+        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
+        target = _get_socket_value(self.inputs.get("Target"))
+
+        api_url = self.api_url
+        model_name = self.model_name
+
+        # Build animation-specific user content
+        user_content = f"Create animation: {prompt}" if prompt else "Create a default animation."
+        user_content += (
+            f"\n\nAnimation range: frames {self.frame_start} to {self.frame_end}."
+        )
+        if target is not None:
+            user_content += f"\nTarget Object: {target.name} (type: {target.type})"
+            if target.type == 'ARMATURE':
+                user_content += (
+                    "\nThis is an ARMATURE. Use pose.bones for keyframing. "
+                    "Example: pose.bones['BoneName'].keyframe_insert("
+                    "data_path='rotation_euler', frame=N)"
+                )
+        if self.loop_anim:
+            user_content += (
+                "\nIMPORTANT: After inserting all keyframes, add a CYCLES "
+                "F-Curve modifier to every fcurve for looping: "
+                "for fc in obj.animation_data.action.fcurves: "
+                "fc.modifiers.new(type='CYCLES')"
+            )
+
+        print(f"[Qwen4 Animator] Prompt: {prompt[:80] if prompt else 'None'}...")
+        print(f"[Qwen4 Animator] Frames: {self.frame_start}-{self.frame_end}, "
+              f"Loop: {self.loop_anim}")
+
+        task = AsyncLLMTask(
+            lambda: generate_code(
+                _ANIMATION_SYSTEM_PROMPT, user_content, api_url, model_name,
+            )
+        )
+        completed = yield task
+
+        if completed.error is not None:
+            err = completed.error
+            if isinstance(err, urllib.error.URLError):
+                self.last_error = f"Connection error: {err.reason}"
+                code = f"# ERROR: Cannot connect to LLM: {err.reason}\n"
+            else:
+                self.last_error = str(err)
+                code = f"# ERROR: {err}\n"
+        else:
+            code = completed.code or ""
+
+        _set_output(self, "Code", store_code_for_transfer(code))
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
@@ -895,4 +1195,6 @@ CLASSES = (
     Qwen4NodeBatchExport,
     Qwen4NodeAutoLOD,
     Qwen4NodeTextureBaker,
+    Qwen4NodeVariantLoop,
+    Qwen4NodeAnimator,
 )

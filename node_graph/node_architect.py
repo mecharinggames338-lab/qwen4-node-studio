@@ -9,24 +9,27 @@ import urllib.request
 import bpy
 
 _NODE_CATALOGUE = """\
-NODE TYPES (17):
+NODE TYPES (20):
 1. Qwen4NodePrompt - Out:[0]"Prompt"(str) Props:prompt_text(str)
 2. Qwen4NodeSceneContext - Out:[0]"Context"(str) Props:include_selected(bool)
 3. Qwen4NodeViewportVision - Out:[0]"Image"(str) Props:resolution_pct(int)
 4. Qwen4NodeReferenceImage - Out:[0]"Image"(str) Props:image_path(str, FILE_PATH). Loads a reference image from disk, downscales it to <=1024px and emits a Base64 PNG for the LLM Generator or Geometry Nodes Builder.
-5. Qwen4NodeLLM - In:[0]"Prompt",[1]"Context",[2]"Image"(str) Out:[0]"Code"(str) Props:mode(enum),temperature(float),api_url(str),model_name(str)
-6. Qwen4NodeExecCode - In:[0]"Code"(str) Out:[0]"Result",[1]"Log"(str) Props:max_retries(int),save_to_text(bool)
-7. Qwen4NodeGameDevPrep - In:[0]"Object"(obj) Out:[0]"Result"(str) Props:do_smart_uv,do_normals,do_color_id,do_collision(bool),uv_island_margin(float)
-8. Qwen4NodeSelectObject - Out:[0]"Object"(obj) Props:target_object(obj)
-9. Qwen4NodePromptCombiner - In:[0]"Main Prompt",[1]"Style / Rules"(str) Out:[0]"Combined"(str)
-10. Qwen4NodeGeoNodes - In:[0]"Prompt",[1]"Context"(str),[2]"Target"(obj) Out:[0]"Code"(str)
-11. Qwen4NodeShaderPBR - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
-12. Qwen4NodeAutoRig - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
-13. Qwen4NodeVisionCritic - In:[0]"Prompt"(str),[1]"Code"(str),[2]"Image"(str) Out:[0]"Code"(str)
-14. Qwen4NodeMeshPolish - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:add_bevel,weighted_normals,pivot_to_bottom(bool)
-15. Qwen4NodeBatchExport - In:[0]"Target"(obj) Props:export_dir(str),export_format(enum:FBX,GLB),reset_location(bool)
-16. Qwen4NodeAutoLOD - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:quadrangulate(bool),generate_lods(bool),lod1_ratio(float),lod2_ratio(float). Retopo (tris->quads) and creates decimated <Name>_LOD1 / <Name>_LOD2 copies in the same collection.
-17. Qwen4NodeTextureBaker - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:bake_dir(str,DIR_PATH),resolution(enum:1024,2048,4096),bake_normal(bool),bake_ao(bool). Bakes Normal/AO maps with Cycles (GPU, 32 samples) into PNG files.
+5. Qwen4NodeMultiViewVision - In:[0]"Target"(obj) Out:[0]"Image"(str). Captures the target object from 4 angles (Front, Back, Left, Iso 3/4) via OpenGL viewport render, stitches into a 2x2 grid (1024x1024) and emits Base64 PNG. Creates and removes a temporary camera.
+6. Qwen4NodeLLM - In:[0]"Prompt",[1]"Context",[2]"Image"(str) Out:[0]"Code"(str) Props:mode(enum),temperature(float),api_url(str),model_name(str)
+7. Qwen4NodeExecCode - In:[0]"Code"(str) Out:[0]"Result",[1]"Log"(str) Props:max_retries(int),save_to_text(bool)
+8. Qwen4NodeGameDevPrep - In:[0]"Object"(obj) Out:[0]"Result"(str) Props:do_smart_uv,do_normals,do_color_id,do_collision(bool),uv_island_margin(float)
+9. Qwen4NodeSelectObject - Out:[0]"Object"(obj) Props:target_object(obj)
+10. Qwen4NodePromptCombiner - In:[0]"Main Prompt",[1]"Style / Rules"(str) Out:[0]"Combined"(str)
+11. Qwen4NodeGeoNodes - In:[0]"Prompt",[1]"Context"(str),[2]"Target"(obj) Out:[0]"Code"(str)
+12. Qwen4NodeShaderPBR - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
+13. Qwen4NodeAutoRig - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
+14. Qwen4NodeVisionCritic - In:[0]"Prompt"(str),[1]"Code"(str),[2]"Image"(str) Out:[0]"Code"(str)
+15. Qwen4NodeMeshPolish - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:add_bevel,weighted_normals,pivot_to_bottom(bool)
+16. Qwen4NodeBatchExport - In:[0]"Target"(obj) Props:export_dir(str),export_format(enum:FBX,GLB),reset_location(bool)
+17. Qwen4NodeAutoLOD - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:quadrangulate(bool),generate_lods(bool),lod1_ratio(float),lod2_ratio(float). Retopo (tris->quads) and creates decimated <Name>_LOD1 / <Name>_LOD2 copies in the same collection.
+18. Qwen4NodeTextureBaker - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:bake_dir(str,DIR_PATH),resolution(enum:1024,2048,4096),bake_normal(bool),bake_ao(bool). Bakes Normal/AO maps with Cycles (GPU, 32 samples) into PNG files.
+19. Qwen4NodeVariantLoop - In:[0]"Prompt"(str),[1]"Context"(str) Out:[0]"LastObject"(obj) Props:variant_count(int,min=2,max=6,default=3),spacing_x(float,default=2.5). Generates multiple unique object variants in a loop, each offset along X and named _Var01, _Var02, etc.
+20. Qwen4NodeAnimator - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:frame_start(int,default=1),frame_end(int,default=120),loop_anim(bool,default=True). Generates keyframe animations via LLM (keyframe_insert, pose.bones for armatures, CYCLES F-Curve modifier for looping).
 """
 
 _SYSTEM_PROMPT = (
@@ -34,8 +37,9 @@ _SYSTEM_PROMPT = (
     "Design a node graph using ONLY the node types listed below. "
     "\n\n" + _NODE_CATALOGUE + "\n\n"
     "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
-    "Rules: unique int ids from 0, type=one of 17 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
+    "Rules: unique int ids from 0, type=one of 20 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
     "Use Qwen4NodeReferenceImage to feed a reference image into Qwen4NodeLLM or Qwen4NodeGeoNodes; use Qwen4NodeAutoLOD and Qwen4NodeTextureBaker in the mesh pipeline. "
+    "Use Qwen4NodeMultiViewVision to capture 4 angles of an object for vision analysis; use Qwen4NodeVariantLoop to generate batch object variants; use Qwen4NodeAnimator for keyframe animation generation. "
     "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
 )
 

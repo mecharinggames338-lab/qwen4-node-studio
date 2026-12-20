@@ -56,6 +56,7 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Viewport Vision", icon='VIEW3D').type = "Qwen4NodeViewportVision"
     row = box.row()
     row.operator("node.add_node", text="Reference Image", icon='FILE_IMAGE').type = "Qwen4NodeReferenceImage"
+    row.operator("node.add_node", text="Multi-View 4x Vision", icon='VIEW3D').type = "Qwen4NodeMultiViewVision"
     
     # Submenu 2: AI Generators
     box = layout.box()
@@ -68,7 +69,9 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Auto-Rig & Skin", icon='ARMATURE_DATA').type = "Qwen4NodeAutoRig"
     row = box.row()
     row.operator("node.add_node", text="Visual Critic", icon='HIDE_OFF').type = "Qwen4NodeVisionCritic"
+    row.operator("node.add_node", text="Batch Variants (Loop)", icon='MOD_ARRAY').type = "Qwen4NodeVariantLoop"
     row = box.row()
+    row.operator("node.add_node", text="AI Animation & Keyframes", icon='ANIM').type = "Qwen4NodeAnimator"
     row.operator("node.add_node", text="Graph Generator (AI)", icon='NODETREE').type = "Qwen4NodeGraphGenerator"
     
     # Submenu 3: Mesh & Pipeline
