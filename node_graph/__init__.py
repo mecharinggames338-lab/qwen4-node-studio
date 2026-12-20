@@ -16,7 +16,15 @@ from ..utils import (
     safe_set_scene_property,
     safe_unregister_class,
 )
-from . import executor, nodes_ai, nodes_builders, nodes_extended, sockets, tree
+from . import (
+    executor,
+    node_architect,
+    nodes_ai,
+    nodes_builders,
+    nodes_extended,
+    sockets,
+    tree,
+)
 
 # ---------------------------------------------------------------------------
 # Node categories for Shift+A menu (Blender 5.1 compatible)
@@ -58,6 +66,8 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Auto-Rig & Skin", icon='ARMATURE_DATA').type = "Qwen4NodeAutoRig"
     row = box.row()
     row.operator("node.add_node", text="Visual Critic", icon='HIDE_OFF').type = "Qwen4NodeVisionCritic"
+    row = box.row()
+    row.operator("node.add_node", text="Graph Generator (AI)", icon='NODETREE').type = "Qwen4NodeGraphGenerator"
     
     # Submenu 3: Mesh & Pipeline
     box = layout.box()
@@ -93,11 +103,15 @@ def register():
     for cls in nodes_extended.CLASSES:
         safe_register_class(cls)
 
-    # 6. Executor
+    # 6. Node Architect (AI Graph Generator)
+    for cls in node_architect.CLASSES:
+        safe_register_class(cls)
+
+    # 7. Executor
     for cls in executor.CLASSES:
         safe_register_class(cls)
     
-    # 7. Add nodes to NODE_MT_add menu
+    # 8. Add nodes to NODE_MT_add menu
     bpy.types.NODE_MT_add.append(_add_qwen4_nodes_to_menu)
 
 
@@ -110,23 +124,27 @@ def unregister():
     for cls in reversed(executor.CLASSES):
         safe_unregister_class(cls)
 
-    # 2. Extended nodes
+    # 2. Node Architect (AI Graph Generator)
+    for cls in reversed(node_architect.CLASSES):
+        safe_unregister_class(cls)
+
+    # 3. Extended nodes
     for cls in reversed(nodes_extended.CLASSES):
         safe_unregister_class(cls)
 
-    # 3. Builder nodes
+    # 4. Builder nodes
     for cls in reversed(nodes_builders.CLASSES):
         safe_unregister_class(cls)
 
-    # 4. AI nodes
+    # 5. AI nodes
     for cls in reversed(nodes_ai.CLASSES):
         safe_unregister_class(cls)
 
-    # 5. Tree type + scene props
+    # 6. Tree type + scene props
     safe_del_scene_property("qwen4_props")
     for cls in reversed(tree.CLASSES):
         safe_unregister_class(cls)
 
-    # 6. Sockets
+    # 7. Sockets
     for cls in reversed(sockets.CLASSES):
         safe_unregister_class(cls)

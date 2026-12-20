@@ -20,7 +20,7 @@ class Qwen4_OT_create_workspace(bpy.types.Operator):
     """Create the Qwen4 Comfy workspace layout."""
     bl_idname = "qwen4.create_workspace"
     bl_label = "Create Qwen4 Workspace"
-    bl_options = {'REGISTER'}
+    bl_options = {'REGISTER'}  # noqa: RUF012
 
     def execute(self, context):
         window = context.window
@@ -56,9 +56,8 @@ class Qwen4_OT_create_workspace(bpy.types.Operator):
                     viewport_area = area
                 else:
                     node_area = area
-            elif area.type == 'NODE_EDITOR':
-                if node_area is None:
-                    node_area = area
+            elif area.type == 'NODE_EDITOR' and node_area is None:
+                node_area = area
 
         # If we don't have a node editor, convert one
         if node_area is None and len(areas) >= 2:
@@ -104,7 +103,7 @@ class Qwen4_OT_create_template_graph(bpy.types.Operator):
     """Create a basic template graph with Prompt, SceneContext, LLM, ExecCode nodes."""
     bl_idname = "qwen4.create_template_graph"
     bl_label = "Create Template Graph"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
 
     def execute(self, context):
         # Get or create the tree
@@ -150,7 +149,7 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
     """Create a complex graph preset."""
     bl_idname = "qwen4.create_graph_preset"
     bl_label = "Create Graph Preset"
-    bl_options = {'REGISTER', 'UNDO'}
+    bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
 
     preset_type: bpy.props.EnumProperty(
         name="Preset",
@@ -252,7 +251,7 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
         tree.links.new(prompt.outputs["Prompt"], shader.inputs["Prompt"])
         tree.links.new(target.outputs["Object"], shader.inputs["Target"])
         tree.links.new(shader.outputs["Code"], exec_node.inputs["Code"])
-        tree.links.new(exec_node.outputs["Code"], vision.inputs["Code"])
+        tree.links.new(exec_node.outputs["Result"], vision.inputs["Code"])
 
     def _create_gamedev_preset(self, tree):
         """Prompt -> LLM -> ExecCode -> MeshPolish -> GameDevPrep -> BatchExport"""
@@ -277,9 +276,9 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
 
         tree.links.new(prompt.outputs["Prompt"], llm.inputs["Prompt"])
         tree.links.new(llm.outputs["Code"], exec_node.inputs["Code"])
-        tree.links.new(exec_node.outputs["Code"], polish.inputs["Code"])
-        tree.links.new(polish.outputs["Target"], gamedev.inputs["Target"])
-        tree.links.new(gamedev.outputs["Target"], export.inputs["Target"])
+        tree.links.new(exec_node.outputs["Result"], polish.inputs["Target"])
+        tree.links.new(polish.outputs["Target"], gamedev.inputs["Object"])
+        tree.links.new(gamedev.outputs["Result"], export.inputs["Target"])
 
     def _create_rigging_preset(self, tree):
         """Prompt + Target -> AutoRig -> ExecCode"""
@@ -395,6 +394,10 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         op = row.operator("qwen4.create_graph_preset", icon='FILEBROWSER', text="Пресеты графов")
         op.preset_type = 'MESH_GEN'
         
+        # AI Graph Generator button
+        row = layout.row()
+        row.operator("qwen4.build_ai_graph", icon='NODETREE', text="Собрать граф (AI)")
+        
         # Workspace button
         row = layout.row()
         row.operator("qwen4.create_workspace", icon='FORWARD', text="Setup Workspace")
@@ -412,6 +415,14 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
             box.label(text=f"Links: {len(tree.links)}")
         else:
             layout.label(text="No Qwen4 tree found", icon='INFO')
+
+        # Last execution status
+        if hasattr(context.scene, 'qwen4_props'):
+            status = context.scene.qwen4_props.last_status
+            if status:
+                box = layout.box()
+                box.label(text="Status:", icon='INFO')
+                box.label(text=status[:80])
 
         # Bridge status
         from ..bridge import live_sync

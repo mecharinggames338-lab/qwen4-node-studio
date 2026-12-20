@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Qwen4 Comfy & Node Studio - AI Graph Architect."""
+
+import json
+import re
+import urllib.error
+import urllib.request
+
+import bpy
+
+_NODE_CATALOGUE = """\
+NODE TYPES (14):
+1. Qwen4NodePrompt - Out:[0]"Prompt"(str) Props:prompt_text(str)
+2. Qwen4NodeSceneContext - Out:[0]"Context"(str) Props:include_selected(bool)
+3. Qwen4NodeViewportVision - Out:[0]"Image"(str) Props:resolution_pct(int)
+4. Qwen4NodeLLM - In:[0]"Prompt",[1]"Context",[2]"Image"(str) Out:[0]"Code"(str) Props:mode(enum),temperature(float),api_url(str),model_name(str)
+5. Qwen4NodeExecCode - In:[0]"Code"(str) Out:[0]"Result",[1]"Log"(str) Props:max_retries(int),save_to_text(bool)
+6. Qwen4NodeGameDevPrep - In:[0]"Object"(obj) Out:[0]"Result"(str) Props:do_smart_uv,do_normals,do_color_id,do_collision(bool),uv_island_margin(float)
+7. Qwen4NodeSelectObject - Out:[0]"Object"(obj) Props:target_object(obj)
+8. Qwen4NodePromptCombiner - In:[0]"Main Prompt",[1]"Style / Rules"(str) Out:[0]"Combined"(str)
+9. Qwen4NodeGeoNodes - In:[0]"Prompt",[1]"Context"(str),[2]"Target"(obj) Out:[0]"Code"(str)
+10. Qwen4NodeShaderPBR - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
+11. Qwen4NodeAutoRig - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
+12. Qwen4NodeVisionCritic - In:[0]"Prompt"(str),[1]"Code"(str),[2]"Image"(str) Out:[0]"Code"(str)
+13. Qwen4NodeMeshPolish - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:add_bevel,weighted_normals,pivot_to_bottom(bool)
+14. Qwen4NodeBatchExport - In:[0]"Target"(obj) Props:export_dir(str),export_format(enum:FBX,GLB),reset_location(bool)
+"""
+
+_SYSTEM_PROMPT = (
+    "You are a Blender node-graph architect. "
+    "Design a node graph using ONLY the node types listed below. "
+    "\n\n" + _NODE_CATALOGUE + "\n\n"
+    "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
+    "Rules: unique int ids from 0, type=one of 14 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
+    "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
+)
+
+
+def _extract_json(text):
+    m = re.search(r'```(?:json)?\s*\n(.*?)```', text, re.DOTALL)
+    if m:
+        return m.group(1).strip()
+    s = text.find('{')
+    if s == -1:
+        return text
+    d = 0
+    for i in range(s, len(text)):
+        if text[i] == '{': d += 1
+        elif text[i] == '}':
+            d -= 1
+            if d == 0: return text[s:i+1]
+    return text
+
+
+def _build_graph(tree, gd, gen):
+    nl = gd.get("nodes", [])
+    ll = gd.get("links", [])
+    if not nl: return 0, 0
+    c = {}
+    for nd in nl:
+        nid, nt = nd.get("id"), nd.get("type", "")
+        loc = nd.get("location", [0, 0])
+        if not nt: continue
+        try: node = tree.nodes.new(type=nt)
+        except TypeError: continue
+        node.location = (loc[0], loc[1]) if len(loc) >= 2 else (0, 0)
+        for pn, pv in nd.get("props", {}).items():
+            if hasattr(node, pn):
+                try: setattr(node, pn, pv)
+                except (TypeError, ValueError): pass
+        c[nid] = node
+    lc = 0
+    for ld in ll:
+        fn, fs = ld.get("from_node"), ld.get("from_socket", "")
+        tn, ts = ld.get("to_node"), ld.get("to_socket", "")
+        f, t = c.get(fn), c.get(tn)
+        if f is None or t is None: continue
+        o, i_ = f.outputs.get(fs), t.inputs.get(ts)
+        if o is None or i_ is None: continue
+        try: tree.links.new(o, i_); lc += 1
+        except Exception as e: print(f"[Qwen4] Link error: {e}")  # noqa: BLE001
+    return len(c), lc
+class Qwen4NodeGraphGenerator(bpy.types.Node):
+    """AI Architect - builds a node graph from text."""
+    bl_idname = "Qwen4NodeGraphGenerator"
+    bl_label = "Graph Generator (AI Architect)"
+    bl_width_default = 340
+    bl_icon = 'URL'
+
+    graph_prompt: bpy.props.StringProperty(name="Описание графа", default="", subtype='NONE')
+    clear_existing: bpy.props.BoolProperty(name="Очистить старые ноды", default=True)
+    auto_execute: bpy.props.BoolProperty(name="Сразу запустить граф", default=False)
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 340
+        self.use_custom_color = True
+        self.color = (0.32, 0.20, 0.42)
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "graph_prompt", text="")
+        layout.prop(self, "clear_existing", text="Очистить старые ноды")
+        layout.prop(self, "auto_execute", text="Сразу запустить граф")
+        layout.separator()
+        row = layout.row()
+        row.scale_y = 1.4
+        row.operator("qwen4.build_ai_graph", text="Собрать граф (AI)", icon='NODETREE')
+
+    def execute(self):
+        pass
+
+
+class Qwen4_OT_build_ai_graph(bpy.types.Operator):
+    """Build a node graph from the AI Architect description."""
+    bl_idname = "qwen4.build_ai_graph"
+    bl_label = "Build AI Graph"
+    bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
+
+    def execute(self, context):
+        tree = self._find_tree(context)
+        if tree is None:
+            self.report({'ERROR'}, "No Qwen4NodeTree found")
+            return {'CANCELLED'}
+
+        gen = None
+        for n in tree.nodes:
+            if n.bl_idname == "Qwen4NodeGraphGenerator":
+                gen = n
+                break
+        if gen is None:
+            self.report({'ERROR'}, "No Graph Generator node found")
+            return {'CANCELLED'}
+
+        prompt = gen.graph_prompt.strip()
+        if not prompt:
+            self.report({'WARNING'}, "Graph description is empty")
+            return {'CANCELLED'}
+
+        try:
+            raw = self._request_llm(prompt)
+        except urllib.error.URLError as e:
+            self.report({'ERROR'}, f"Cannot connect: {e.reason}")
+            return {'CANCELLED'}
+        except Exception as e:  # noqa: BLE001
+            self.report({'ERROR'}, f"LLM failed: {e}")
+            return {'CANCELLED'}
+
+        try:
+            gd = json.loads(_extract_json(raw))
+        except json.JSONDecodeError as e:
+            self.report({'ERROR'}, f"Invalid JSON: {e}")
+            return {'CANCELLED'}
+
+        if gen.clear_existing:
+            gen.location = (-1000, 0)
+            for n in [x for x in tree.nodes if x.bl_idname != "Qwen4NodeGraphGenerator"]:
+                tree.nodes.remove(n)
+
+        nc, lc = _build_graph(tree, gd, gen)
+        if nc == 0:
+            self.report({'WARNING'}, "Empty graph")
+            return {'CANCELLED'}
+
+        if gen.auto_execute:
+            bpy.ops.qwen4.run_graph()
+
+        self.report({'INFO'}, f"Built: {nc} nodes, {lc} links")
+        return {'FINISHED'}
+
+    def _find_tree(self, context):
+        scene = context.scene
+        if scene and hasattr(scene, 'qwen4_props'):
+            t = bpy.data.node_groups.get(scene.qwen4_props.tree_name)
+            if t and t.bl_idname == "Qwen4NodeTree": return t
+        sd = getattr(context, 'space_data', None)
+        t = getattr(sd, 'node_tree', None) if sd else None
+        if t and t.bl_idname == "Qwen4NodeTree": return t
+        for t in bpy.data.node_groups:
+            if t.bl_idname == "Qwen4NodeTree": return t
+        return None
+
+    def _request_llm(self, prompt):
+        msgs = [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
+        body = json.dumps({"model": "qwen4", "messages": msgs, "temperature": 0.0}, ensure_ascii=False).encode('utf-8')
+        req = urllib.request.Request("http://127.0.0.1:8080/v1/chat/completions", data=body, headers={'Content-Type': 'application/json'}, method='POST')
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            result = json.loads(resp.read().decode('utf-8'))
+        return result.get('choices', [{}])[0].get('message', {}).get('content', '') or ''
+
+
+CLASSES = (
+    Qwen4NodeGraphGenerator,
+    Qwen4_OT_build_ai_graph,
+)
