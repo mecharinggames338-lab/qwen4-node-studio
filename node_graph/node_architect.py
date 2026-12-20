@@ -9,7 +9,7 @@ import urllib.request
 import bpy
 
 _NODE_CATALOGUE = """\
-NODE TYPES (22):
+NODE TYPES (25):
 1. Qwen4NodePrompt - Out:[0]"Prompt"(str) Props:prompt_text(str)
 2. Qwen4NodeSceneContext - Out:[0]"Context"(str) Props:include_selected(bool)
 3. Qwen4NodeViewportVision - Out:[0]"Image"(str) Props:resolution_pct(int)
@@ -32,6 +32,9 @@ NODE TYPES (22):
 20. Qwen4NodeAnimator - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:frame_start(int,default=1),frame_end(int,default=120),loop_anim(bool,default=True). Generates keyframe animations via LLM (keyframe_insert, pose.bones for armatures, CYCLES F-Curve modifier for looping).
 21. Qwen4NodeImagePreview - In:[0]"Image"(str) Out:[0]"Image"(str). Decodes an incoming Base64 PNG into a Blender image datablock and renders it inline as a thumbnail in the node, so vision captures can be inspected visually.
 22. Qwen4NodeIterativeRefiner - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Target"(obj) Props:iterations(int,min=1,max=4,default=2). Vision-guided 360-degree refiner: captures the target from 4 angles, asks the LLM to critique and emit corrected bpy code, applies it, and repeats until PASS or the iteration budget is spent.
+23. Qwen4NodeStudioLightCam - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:api_url(str),model_name(str). Generates a Blender 5.1 bpy script via LLM that builds a 3-point Area-light rig (Key/Fill/Rim with colour temperature and wattage), configures the World background and creates a 'Qwen4_Camera' aimed at the target centre with focal length and Depth of Field.
+24. Qwen4NodePhysicsSim - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:sim_type(enum:CLOTH,RIGID_ACTIVE,COLLISION),target_frame(int,min=1,max=250,default=40),apply_to_mesh(bool,default=True). Adds a cloth / rigid-body / collision modifier to the target, scrubs the timeline to target_frame and bakes the deformation into the mesh.
+25. Qwen4NodeRenderOutput - In:[0]"Target"(obj) Out:[0]"Image"(str) Props:output_dir(str,DIR_PATH),samples(int,min=8,max=512,default=64),add_bloom(bool,default=True). Renders the frame with Cycles (GPU, OpenImageDenoise), optionally adds a FOG_GLOW Glare node for bloom, saves a PNG and emits it as Base64 for an Image Preview node.
 """
 
 _SYSTEM_PROMPT = (
@@ -39,10 +42,11 @@ _SYSTEM_PROMPT = (
     "Design a node graph using ONLY the node types listed below. "
     "\n\n" + _NODE_CATALOGUE + "\n\n"
     "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
-    "Rules: unique int ids from 0, type=one of 22 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
+    "Rules: unique int ids from 0, type=one of 25 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
     "Use Qwen4NodeReferenceImage to feed a reference image into Qwen4NodeLLM or Qwen4NodeGeoNodes; use Qwen4NodeAutoLOD and Qwen4NodeTextureBaker in the mesh pipeline. "
     "Use Qwen4NodeMultiViewVision to capture 4 angles of an object for vision analysis; use Qwen4NodeVariantLoop to generate batch object variants; use Qwen4NodeAnimator for keyframe animation generation. "
     "Use Qwen4NodeImagePreview to visually inspect a Base64 image inside the graph; use Qwen4NodeIterativeRefiner to run a vision-guided 360-degree refine loop on a target object. "
+    "Use Qwen4NodeStudioLightCam to set up 3-point lighting and a target camera; use Qwen4NodePhysicsSim to add cloth/rigid-body simulation; use Qwen4NodeRenderOutput to render a Cycles frame with bloom and feed it into Qwen4NodeImagePreview. "
     "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
 )
 

@@ -12,15 +12,21 @@ Nodes:
   Qwen4NodeMeshPolish      — mesh cleanup and pivot adjustment
   Qwen4NodeBatchExport     — batch export to FBX/GLB
   Qwen4NodeIterativeRefiner— iterative 360° vision-guided refinement
+  Qwen4NodeStudioLightCam  — AI studio lighting rig + target camera
+  Qwen4NodePhysicsSim      — cloth / rigid-body / collision simulation
+  Qwen4NodeRenderOutput    — Cycles render with glare/bloom post-FX
 """
 
 import ast
+import base64
 import os
+import tempfile
 import traceback
 import urllib.error
 
 import bmesh
 import bpy
+from mathutils import Vector
 
 from .llm_client import (
     AsyncLLMTask,
@@ -1380,6 +1386,448 @@ class Qwen4NodeIterativeRefiner(bpy.types.Node):
 
 
 # ---------------------------------------------------------------------------
+# AI Studio Light & Cam node
+# ---------------------------------------------------------------------------
+
+_LIGHTCAM_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 lighting and cinematography expert. "
+    "Generate a complete Python script that sets up studio lighting and a "
+    "camera for the target object. The script must: "
+    "(1) build a 3-point lighting rig with Area lights - a Key light, a Fill "
+    "light and a Rim/back light - each with a sensible colour temperature "
+    "(expressed as an RGB colour) and power in watts, positioned around the "
+    "target; "
+    "(2) configure the World background (a soft gradient or solid colour) so "
+    "the subject reads well; "
+    "(3) create a camera named 'Qwen4_Camera' aimed precisely at the centre "
+    "of the target object, with a suitable focal length (50-85mm) and Depth "
+    "of Field enabled (use_dof=True, focus on the target, a moderate f-stop). "
+    "CRITICAL: reference the existing target via "
+    "obj = bpy.data.objects['<TargetName>'] and compute its bounding-box "
+    "centre for aiming. Do NOT delete existing objects. Use ONLY Blender 5.1 "
+    "API: bpy.data.lights.new(), bpy.data.objects.new(), bpy.data.cameras."
+    "new(), scene.world, camera.data.dof. All bpy operations must run at the "
+    "top level of the script. Do NOT use viewport/UI operators. "
+    "Return ONLY the Python code, no explanations."
+)
+
+
+class Qwen4NodeStudioLightCam(bpy.types.Node):
+    """Generate a 3-point lighting rig, World background and a target camera.
+
+    Sends the prompt to the local LLM with a lighting/cinematography system
+    prompt and emits the generated bpy script on the ``Code`` output (stored
+    via the shared code-transfer datablock). Only the HTTP request runs off
+    the main thread; all bpy work stays on the main thread.
+    """
+    bl_idname = "Qwen4NodeStudioLightCam"
+    bl_label = "AI Studio Light & Cam"
+    bl_width_default = 300
+    bl_icon = 'OUTLINER_DATA_LIGHT'
+
+    api_url: bpy.props.StringProperty(
+        name="API URL",
+        description="OpenAI-compatible chat completions endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        subtype='NONE',
+    )
+    model_name: bpy.props.StringProperty(
+        name="Model",
+        default="qwen4",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 300
+        self.use_custom_color = True
+        self.color = (0.32, 0.20, 0.42)
+        self.inputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["code"], "Code")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "api_url", text="URL")
+        layout.prop(self, "model_name", text="Model")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
+    def async_run(self):
+        """Generator: yields an ``AsyncLLMTask`` for the lighting/camera code."""
+        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
+        target = _get_socket_value(self.inputs.get("Target"))
+        yield from _llm_builder_async_run(
+            self, _LIGHTCAM_SYSTEM_PROMPT, prompt, "", target)
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
+
+
+# ---------------------------------------------------------------------------
+# Physics & Cloth Sim node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodePhysicsSim(bpy.types.Node):
+    """Apply a cloth / rigid-body / collision modifier and bake the result.
+
+    Adds the selected physics modifier to the target, scrubs the timeline to
+    *target_frame* (for cloth and active rigid body) and, when *apply_to_mesh*
+    is set, freezes the simulated deformation into the mesh data. This is a
+    pure bpy operation, so it runs synchronously inside the GraphRunner tick.
+    """
+    bl_idname = "Qwen4NodePhysicsSim"
+    bl_label = "Physics & Cloth Sim"
+    bl_width_default = 300
+    bl_icon = 'MOD_CLOTH'
+
+    sim_type: bpy.props.EnumProperty(
+        name="Simulation",
+        description="Physics simulation to apply to the target",
+        items=[
+            ('CLOTH', "Cloth Drape", "Simulate cloth draping over the target"),
+            ('RIGID_ACTIVE', "Rigid Body Active",
+             "Simulate active rigid-body dynamics (falls / collides)"),
+            ('COLLISION', "Collision Collider",
+             "Add a passive collision collider to the target"),
+        ],
+        default='CLOTH',
+    )
+    target_frame: bpy.props.IntProperty(
+        name="Target Frame",
+        description="Frame to simulate up to",
+        default=40,
+        min=1,
+        max=250,
+    )
+    apply_to_mesh: bpy.props.BoolProperty(
+        name="Запечь в меш",
+        description="Bake the simulated deformation into the mesh data",
+        default=True,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 300
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "sim_type", text="")
+        layout.prop(self, "target_frame", text="Frame")
+        layout.prop(self, "apply_to_mesh", text="")
+
+    def execute(self):
+        target = _get_socket_value(self.inputs.get("Target"))
+        if target is None:
+            target = bpy.context.active_object
+        if target is None or target.type != 'MESH':
+            _set_output(self, "Target", None)
+            return
+        try:
+            self._apply_physics(target)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] PhysicsSim error: {e}")
+        _set_output(self, "Target", target)
+
+    def _apply_physics(self, obj):
+        """Add the modifier, simulate up to the target frame and bake."""
+        scene = bpy.context.scene
+
+        # Remove a previous Qwen4 physics modifier to avoid duplicates.
+        for mod in list(obj.modifiers):
+            if mod.name.startswith("Qwen4_"):
+                obj.modifiers.remove(mod)
+
+        if self.sim_type == 'CLOTH':
+            obj.modifiers.new(name="Qwen4_Cloth", type='CLOTH')
+            scene.frame_set(self.target_frame)
+            if self.apply_to_mesh:
+                self._bake_cloth(obj)
+        elif self.sim_type == 'RIGID_ACTIVE':
+            rb = obj.modifiers.new(name="Qwen4_RigidBody", type='RIGIDBODY')
+            rb.body_type = 'ACTIVE'
+            scene.frame_set(self.target_frame)
+            if self.apply_to_mesh:
+                self._freeze_transform(obj)
+        elif self.sim_type == 'COLLISION':
+            rb = obj.modifiers.new(name="Qwen4_Collision", type='RIGIDBODY')
+            rb.body_type = 'PASSIVE'
+
+    def _bake_cloth(self, obj):
+        """Freeze the cloth deformation into obj.data and drop the modifier."""
+        depsgraph = bpy.context.evaluated_depsgraph_get()
+        eval_obj = obj.evaluated_get(depsgraph)
+        new_mesh = bpy.data.meshes.new_from_object(eval_obj)
+        old_mesh = obj.data
+        obj.data = new_mesh
+        for mod in list(obj.modifiers):
+            if mod.type == 'CLOTH':
+                obj.modifiers.remove(mod)
+        if old_mesh.users == 0:
+            bpy.data.meshes.remove(old_mesh)
+
+    def _freeze_transform(self, obj):
+        """Keep a rigid body at its simulated transform after removing it."""
+        matrix = obj.matrix_world.copy()
+        for mod in list(obj.modifiers):
+            if mod.type == 'RIGIDBODY':
+                obj.modifiers.remove(mod)
+        obj.matrix_world = matrix
+
+
+# ---------------------------------------------------------------------------
+# Cycles Render & Post-FX node
+# ---------------------------------------------------------------------------
+
+def _enable_cycles_gpu(scene):
+    """Try to enable a GPU compute device for Cycles; fall back to CPU.
+
+    Mirrors the GPU setup used by the Texture Baker. Returns True when a GPU
+    device was enabled, False when Cycles should stay on CPU.
+    """
+    try:
+        prefs = bpy.context.preferences.addons.get('cycles')
+        if prefs is None:
+            return False
+        cprefs = prefs.preferences
+        for device_type in ('OPTIX', 'CUDA', 'HIP', 'METAL', 'ONEAPI'):
+            try:
+                cprefs.compute_device_type = device_type
+            except TypeError:
+                continue
+            cprefs.get_devices()
+            if any(d.type != 'CPU' for d in cprefs.devices):
+                for dev in cprefs.devices:
+                    dev.use = True
+                scene.cycles.device = 'GPU'
+                print(f"[Qwen4] RenderOutput: using GPU ({device_type})")
+                return True
+        print("[Qwen4] RenderOutput: no GPU found, using CPU")
+        return False
+    except Exception as e:  # noqa: BLE001
+        print(f"[Qwen4] RenderOutput: GPU setup failed: {e}")
+        return False
+
+
+class Qwen4NodeRenderOutput(bpy.types.Node):
+    """Render the scene with Cycles (GPU + denoise) and emit a Base64 preview.
+
+    Configures Cycles with *samples* samples and OpenImageDenoise, optionally
+    inserts a FOG_GLOW Glare node for bloom, renders the current frame to a
+    PNG under *output_dir* and forwards the image as Base64 so it can feed an
+    Image Preview node. Pure bpy work, so it runs synchronously.
+    """
+    bl_idname = "Qwen4NodeRenderOutput"
+    bl_label = "Cycles Render & Post-FX"
+    bl_width_default = 300
+    bl_icon = 'CAMERA_DATA'
+
+    output_dir: bpy.props.StringProperty(
+        name="Output Directory",
+        description="Directory for the rendered PNG",
+        default="//renders",
+        subtype='DIR_PATH',
+    )
+    samples: bpy.props.IntProperty(
+        name="Samples",
+        description="Cycles render samples",
+        default=64,
+        min=8,
+        max=512,
+    )
+    add_bloom: bpy.props.BoolProperty(
+        name="Glare / Bloom",
+        description="Add a FOG_GLOW glare node for bloom",
+        default=True,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 300
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["image"], "Image")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "output_dir", text="")
+        layout.prop(self, "samples", text="Samples")
+        layout.prop(self, "add_bloom", text="")
+
+    def execute(self):
+        target = _get_socket_value(self.inputs.get("Target"))
+        if target is None:
+            target = bpy.context.active_object
+        scene = bpy.context.scene
+        try:
+            image_b64 = self._render(scene, target)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] RenderOutput error: {e}")
+            image_b64 = ""
+        _set_output(self, "Image", image_b64)
+
+    def _render(self, scene, target):
+        """Configure Cycles, render the frame and return a Base64 preview."""
+        cam = scene.camera
+        if cam is None:
+            cam = self._ensure_camera(scene, target)
+        if cam is not None and target is not None:
+            self._aim_camera(cam, target)
+
+        old_engine = scene.render.engine
+        old_samples = getattr(scene.cycles, 'samples', 128)
+        old_device = getattr(scene.cycles, 'device', 'CPU')
+        old_filepath = scene.render.filepath
+        old_format = scene.render.image_settings.file_format
+
+        try:
+            scene.render.engine = 'CYCLES'
+            scene.cycles.samples = self.samples
+            scene.cycles.use_denoising = True
+            try:
+                scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+            except (TypeError, AttributeError):
+                pass
+            _enable_cycles_gpu(scene)
+
+            scene.render.image_settings.file_format = 'PNG'
+            out_dir = bpy.path.abspath(self.output_dir)
+            os.makedirs(out_dir, exist_ok=True)
+            out_path = os.path.join(out_dir, "qwen4_render.png")
+            scene.render.filepath = out_path
+
+            if self.add_bloom:
+                self._setup_glare(scene)
+
+            with bpy.context.temp_override(scene=scene):
+                bpy.ops.render.render(write_still=True)
+
+            return self._encode_preview(out_path)
+        finally:
+            scene.render.engine = old_engine
+            scene.cycles.samples = old_samples
+            scene.cycles.device = old_device
+            scene.render.filepath = old_filepath
+            scene.render.image_settings.file_format = old_format
+
+    def _ensure_camera(self, scene, target):
+        """Create a render camera framing *target* (or the origin) if none."""
+        cam_data = bpy.data.cameras.new(name="Qwen4_RenderCam")
+        cam_obj = bpy.data.objects.new(name="Qwen4_RenderCam",
+                                       object_data=cam_data)
+        scene.collection.objects.link(cam_obj)
+        scene.camera = cam_obj
+        if target is not None:
+            bbox = [target.matrix_world @ Vector(c) for c in target.bound_box]
+            center = sum(bbox, Vector()) / 8.0
+            size = max((p - center).length for p in bbox) * 2.0
+            if size < 0.01:
+                size = 2.0
+            cam_obj.location = center + Vector((0, -size * 2.0, size * 1.2))
+        else:
+            cam_obj.location = (7.0, -7.0, 5.0)
+        return cam_obj
+
+    def _aim_camera(self, cam, target):
+        """Point *cam* at the centre of *target*'s bounding box."""
+        try:
+            bbox = [target.matrix_world @ Vector(c) for c in target.bound_box]
+            center = sum(bbox, Vector()) / 8.0
+            direction = center - cam.location
+            if direction.length > 1e-6:
+                rot = direction.to_track_quat('-Z', 'Y')
+                cam.rotation_euler = rot.to_euler()
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] RenderOutput: camera aim failed: {e}")
+
+    def _setup_glare(self, scene):
+        """Enable the compositor and insert a FOG_GLOW Glare node."""
+        scene.use_nodes = True
+        tree = scene.node_tree
+        if tree is None:
+            return
+        nodes = tree.nodes
+        links = tree.links
+
+        rlayers = next((n for n in nodes if n.type == 'R_LAYERS'), None)
+        if rlayers is None:
+            rlayers = nodes.new('CompositorNodeRLayers')
+            rlayers.location = (-400, 0)
+        composite = next((n for n in nodes if n.type == 'COMPOSITE'), None)
+        if composite is None:
+            composite = nodes.new('CompositorNodeComposite')
+            composite.location = (400, 0)
+        for n in list(nodes):
+            if n.name.startswith("Qwen4_Glare"):
+                nodes.remove(n)
+
+        glare = nodes.new('CompositorNodeGlare')
+        glare.name = "Qwen4_Glare"
+        glare.location = (0, 0)
+        try:
+            glare.glare_type = 'FOG_GLOW'
+        except (TypeError, AttributeError) as e:
+            print(f"[Qwen4] RenderOutput: glare_type set failed: {e}")
+        try:
+            links.new(rlayers.outputs['Image'], glare.inputs['Image'])
+            links.new(glare.outputs['Image'], composite.inputs['Image'])
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] RenderOutput: glare link failed: {e}")
+
+    def _encode_preview(self, filepath, max_dim=1024):
+        """Downscale *filepath* to <=max_dim and return it as Base64 PNG."""
+        if not filepath or not os.path.isfile(filepath):
+            return ""
+        img = None
+        temp_path = None
+        try:
+            img = bpy.data.images.load(filepath, check_existing=False)
+            w, h = img.size
+            if max(w, h) > max_dim:
+                scale = max_dim / max(w, h)
+                img.scale(max(1, round(w * scale)), max(1, round(h * scale)))
+            temp_path = os.path.join(tempfile.gettempdir(),
+                                     "qwen4_render_preview.png")
+            img.filepath_raw = temp_path
+            img.file_format = 'PNG'
+            img.save()
+            with open(temp_path, 'rb') as f:
+                return base64.b64encode(f.read()).decode('ascii')
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] RenderOutput: preview encode failed: {e}")
+            return ""
+        finally:
+            if img is not None:
+                try:
+                    bpy.data.images.remove(img)
+                except Exception:  # noqa: BLE001, S110
+                    pass
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
@@ -1397,4 +1845,7 @@ CLASSES = (
     Qwen4NodeVariantLoop,
     Qwen4NodeAnimator,
     Qwen4NodeIterativeRefiner,
+    Qwen4NodeStudioLightCam,
+    Qwen4NodePhysicsSim,
+    Qwen4NodeRenderOutput,
 )

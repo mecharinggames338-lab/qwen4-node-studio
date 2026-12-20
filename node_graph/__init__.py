@@ -70,6 +70,8 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Shader PBR Builder", icon='NODE_MATERIAL').type = "Qwen4NodeShaderPBR"
     row.operator("node.add_node", text="Auto-Rig & Skin", icon='ARMATURE_DATA').type = "Qwen4NodeAutoRig"
     row = box.row()
+    row.operator("node.add_node", text="AI Studio Light & Cam", icon='OUTLINER_DATA_LIGHT').type = "Qwen4NodeStudioLightCam"
+    row = box.row()
     row.operator("node.add_node", text="Visual Critic", icon='HIDE_OFF').type = "Qwen4NodeVisionCritic"
     row.operator("node.add_node", text="Batch Variants (Loop)", icon='MOD_ARRAY').type = "Qwen4NodeVariantLoop"
     row = box.row()
@@ -90,6 +92,9 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Cycles Texture Baker", icon='IMAGE').type = "Qwen4NodeTextureBaker"
     row = box.row()
     row.operator("node.add_node", text="Iterative Refiner", icon='MOD_SIMPLE_DEFORM').type = "Qwen4NodeIterativeRefiner"
+    row = box.row()
+    row.operator("node.add_node", text="Physics & Cloth Sim", icon='MOD_CLOTH').type = "Qwen4NodePhysicsSim"
+    row.operator("node.add_node", text="Cycles Render & Post-FX", icon='CAMERA_DATA').type = "Qwen4NodeRenderOutput"
 
 
 def register():
