@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Qwen4 Comfy & Node Studio - AI Graph Architect."""
+"""Qwen4 Comfy & Node Studio - AI Graph Architect (v2.0)."""
 
 import json
 import re
+import traceback
 import urllib.error
 import urllib.request
 
 import bpy
+
+from .llm_client import AsyncLLMTask
 
 _NODE_CATALOGUE = """\
 NODE TYPES (40):
@@ -57,7 +60,7 @@ _SYSTEM_PROMPT = (
     "Design a node graph using ONLY the node types listed below. "
     "\n\n" + _NODE_CATALOGUE + "\n\n"
     "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
-    "Rules: unique int ids from 0, type=one of 40 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
+    "Rules: unique int ids from 0, type=one of 40 bl_idnames, location=[x,y], props optional, links connect socket names by id; from_node/to_node may be an int id (a new node) or a string node name (an existing node on the canvas, Extend mode). "
     "Use Qwen4NodeReferenceImage to feed a reference image into Qwen4NodeLLM or Qwen4NodeGeoNodes; use Qwen4NodeAutoLOD and Qwen4NodeTextureBaker in the mesh pipeline. "
     "Use Qwen4NodeMultiViewVision to capture 4 angles of an object for vision analysis; use Qwen4NodeVariantLoop to generate batch object variants; use Qwen4NodeAnimator for keyframe animation generation. "
     "Use Qwen4NodeImagePreview to visually inspect a Base64 image inside the graph; use Qwen4NodeIterativeRefiner to run a vision-guided 360-degree refine loop on a target object. "
@@ -66,6 +69,7 @@ _SYSTEM_PROMPT = (
     "Use Qwen4NodePBRFolderLoader to auto-build a PBR material from a texture folder; use Qwen4NodeChatRefiner for surgical point-edits of existing code; use Qwen4NodeTerrainBuilder for procedural terrain + biome shaders. "
     "Use Qwen4NodeBooleanKitbash to cut/union/intersect objects; use Qwen4NodeClonerArray for linear/radial object arrays; use Qwen4NodeCameraSwitcher to set up multi-camera timeline cuts. "
     "Use Qwen4NodeCurveArchitect for LLM-generated curve splines and pipes; use Qwen4NodeGreebleDetailer for Geometry Nodes sci-fi panel greeble; use Qwen4NodeSymmetryMirror for mirror/bisect welding; use Qwen4NodeVoxelRemesh for voxel remesh + smoothing; use Qwen4NodeMultiMatBaker to bake all materials into one atlas; use Qwen4NodeSceneOrganizer to group a prefab into a collection. "
+    "For complex models or assets, chain Qwen4NodePrompt + Qwen4NodePromptCombiner (fill the Style / Rules input with Blender 5.1 topology rules) and feed the Combined output into the generators (Qwen4NodeLLM, Qwen4NodeGeoNodes, Qwen4NodeShaderPBR). "
     "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
 )
 
@@ -86,44 +90,323 @@ def _extract_json(text):
     return text
 
 
-def _build_graph(tree, gd, gen):
+# Module-level guard: only one AI Architect build may run at a time.
+_active_runner = None
+
+
+def _llm_request(messages):
+    """Send chat messages to the local LLM; return the raw assistant content.
+
+    Pure network I/O (urllib) - safe to run inside an ``AsyncLLMTask``
+    background thread because it never touches ``bpy`` data.
+    """
+    body = json.dumps(
+        {"model": "qwen4", "messages": messages, "temperature": 0.0},
+        ensure_ascii=False,
+    ).encode('utf-8')
+    req = urllib.request.Request(
+        "http://127.0.0.1:8080/v1/chat/completions",
+        data=body,
+        headers={'Content-Type': 'application/json'},
+        method='POST',
+    )
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        result = json.loads(resp.read().decode('utf-8'))
+    return result.get('choices', [{}])[0].get('message', {}).get('content', '') or ''
+
+
+def _snapshot_existing_nodes(tree, exclude_gen=True):
+    """Snapshot existing nodes for the Extend Existing mode.
+
+    Returns ``(snapshot, max_x)`` where *snapshot* is a list of dicts
+    (name, type, location, outputs with indices) and *max_x* is the
+    rightmost X coordinate among the snapshot nodes (None if empty).
+    """
+    snapshot = []
+    max_x = None
+    for node in tree.nodes:
+        if exclude_gen and node.bl_idname == "Qwen4NodeGraphGenerator":
+            continue
+        outputs = [
+            {"index": i, "name": sock.name}
+            for i, sock in enumerate(node.outputs)
+        ]
+        snapshot.append({
+            "name": node.name,
+            "type": node.bl_idname,
+            "location": [round(node.location.x, 1), round(node.location.y, 1)],
+            "outputs": outputs,
+        })
+        if max_x is None or node.location.x > max_x:
+            max_x = node.location.x
+    return snapshot, max_x
+
+
+def _build_graph(tree, gd, existing_map=None):
+    """Create nodes and links from the LLM graph description.
+
+    *existing_map* maps an existing node's ``name`` to the node; links may
+    reference existing nodes by name in ``from_node``/``to_node`` (Extend
+    mode). Returns ``(node_count, link_count, new_nodes)``.
+    """
     nl = gd.get("nodes", [])
     ll = gd.get("links", [])
-    if not nl: return 0, 0
+    if not nl:
+        return 0, 0, []
     c = {}
     for nd in nl:
         nid, nt = nd.get("id"), nd.get("type", "")
         loc = nd.get("location", [0, 0])
-        if not nt: continue
-        try: node = tree.nodes.new(type=nt)
-        except TypeError: continue
+        if not nt:
+            continue
+        try:
+            node = tree.nodes.new(type=nt)
+        except TypeError:
+            continue
         node.location = (loc[0], loc[1]) if len(loc) >= 2 else (0, 0)
         for pn, pv in nd.get("props", {}).items():
             if hasattr(node, pn):
-                try: setattr(node, pn, pv)
-                except (TypeError, ValueError): pass
+                try:
+                    setattr(node, pn, pv)
+                except (TypeError, ValueError):
+                    pass
         c[nid] = node
     lc = 0
     for ld in ll:
         fn, fs = ld.get("from_node"), ld.get("from_socket", "")
         tn, ts = ld.get("to_node"), ld.get("to_socket", "")
-        f, t = c.get(fn), c.get(tn)
-        if f is None or t is None: continue
+        f = existing_map.get(fn) if isinstance(fn, str) and existing_map else c.get(fn)
+        t = existing_map.get(tn) if isinstance(tn, str) and existing_map else c.get(tn)
+        if f is None or t is None:
+            continue
         o, i_ = f.outputs.get(fs), t.inputs.get(ts)
-        if o is None or i_ is None: continue
-        try: tree.links.new(o, i_); lc += 1
-        except Exception as e: print(f"[Qwen4] Link error: {e}")  # noqa: BLE001
-    return len(c), lc
+        if o is None or i_ is None:
+            continue
+        try:
+            tree.links.new(o, i_)
+            lc += 1
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] Link error: {e}")
+    return len(c), lc, list(c.values())
+
+
+def _auto_layout(tree, new_nodes, base_x=0.0, x_step=380.0, y_step=280.0):
+    """Topological column layout so nodes and links never overlap.
+
+    Depth = dependency distance from inputs to outputs (iterative relaxation
+    over the links between *new_nodes*). X = ``base_x + depth * x_step``;
+    nodes sharing a column stack vertically with ``y_step`` spacing, keeping
+    their relative vertical order.
+    """
+    if not new_nodes:
+        return
+    new_set = set(new_nodes)
+    depth = {n: 0 for n in new_nodes}
+    for _ in range(len(new_nodes)):
+        changed = False
+        for link in tree.links:
+            a, b = link.from_node, link.to_node
+            if a in new_set and b in new_set and depth[b] < depth[a] + 1:
+                depth[b] = depth[a] + 1
+                changed = True
+        if not changed:
+            break
+    columns = {}
+    for n in new_nodes:
+        columns.setdefault(depth[n], []).append(n)
+    for d, nodes in columns.items():
+        nodes.sort(key=lambda n: n.location.y)
+        x = base_x + d * x_step
+        for row, n in enumerate(nodes):
+            n.location = (x, row * y_step)
+
+
+class _ArchitectRunner:
+    """Timer-driven, non-blocking AI graph architect (v2.0).
+
+    Runs the LLM request in a background thread (``AsyncLLMTask``) and polls
+    it via ``bpy.app.timers`` so the Blender UI never freezes while large
+    JSON graphs are generated. While waiting, the status bar shows
+    ``"AI Architect проектирует граф... (X.Xс)"``.
+
+    On a JSON parse error the runner retries once, sending the
+    ``JSONDecodeError`` text back to the model. After a successful parse the
+    graph is built on the main thread and re-laid-out topologically.
+    """
+
+    def __init__(self, tree, gen, scene):
+        self.tree = tree
+        self.gen = gen
+        self.scene = scene
+        self.task = None
+        self.messages = []
+        self.retry_count = 0
+        self.is_running = False
+
+    # -- public API ---------------------------------------------------------
+
+    def start(self):
+        """Snapshot the canvas, build the prompt and launch the first task."""
+        prompt = self.gen.graph_prompt.strip()
+        if self.gen.clear_existing:
+            user_content = prompt
+        else:
+            snapshot, max_x = _snapshot_existing_nodes(self.tree)
+            user_content = self._extend_prompt(prompt, snapshot, max_x)
+
+        self.messages = [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ]
+        self.is_running = True
+        self._launch_task()
+        self._set_status("AI Architect проектирует граф... (0.0с)")
+        self._tag_redraw()
+        bpy.app.timers.register(self._tick, first_interval=0.1)
+
+    def _extend_prompt(self, prompt, snapshot, max_x):
+        """Append the existing-graph snapshot + Extend-mode instructions."""
+        if not snapshot:
+            return prompt
+        max_x = 0.0 if max_x is None else max_x
+        snap_json = json.dumps(snapshot, ensure_ascii=False)
+        return (
+            f"{prompt}\n\n"
+            f"EXISTING GRAPH ON CANVAS (do NOT delete or modify these nodes):\n"
+            f"{snap_json}\n\n"
+            f"EXTEND MODE INSTRUCTIONS:\n"
+            f"- Return ONLY the NEW nodes and links (do not repeat existing ones).\n"
+            f"- Place new nodes to the RIGHT of the rightmost existing node "
+            f"(x > {max_x:.0f}).\n"
+            f"- To wire a new node into an existing node's output, reference the "
+            f"existing node by its \"name\" (a string) in \"from_node\".\n"
+            f"- Example: {{\"from_node\": \"Prompt\", \"from_socket\": \"Prompt\", "
+            f"\"to_node\": 0, \"to_socket\": \"Prompt\"}} links the existing "
+            f"\"Prompt\" node output into the new node with id 0.\n"
+        )
+
+    # -- timer loop ---------------------------------------------------------
+
+    def _launch_task(self):
+        self.task = AsyncLLMTask(lambda: _llm_request(self.messages))
+        self.task.start()
+
+    def _tick(self):
+        """``bpy.app.timers`` callback. Returns the next interval or None."""
+        if not self.is_running:
+            return None
+        try:
+            if self.task is None or not self.task.done:
+                elapsed = self.task.elapsed if self.task else 0.0
+                self._set_status(
+                    f"AI Architect проектирует граф... ({elapsed:.1f}с)")
+                self._tag_redraw()
+                return 0.1
+            self._process_result()
+        except Exception:  # noqa: BLE001
+            print(f"[Qwen4 Architect] Runner error:\n{traceback.format_exc()}")
+            self._finalize("AI Architect: internal error (see console)")
+            return None
+        return 0.1 if self.is_running else None
+
+    def _process_result(self):
+        """Parse the LLM reply; retry once on JSON error; else build."""
+        if self.task.error is not None:
+            err = self.task.error
+            if isinstance(err, urllib.error.URLError):
+                self._finalize(f"AI Architect: cannot connect ({err.reason})")
+            else:
+                self._finalize(f"AI Architect: LLM failed ({err})")
+            return
+
+        raw = self.task.code or ""
+        try:
+            gd = json.loads(_extract_json(raw))
+        except json.JSONDecodeError as e:
+            if self.retry_count < 1:
+                self.retry_count += 1
+                self.messages.append({"role": "assistant", "content": raw})
+                self.messages.append({
+                    "role": "user",
+                    "content": (
+                        f"Your response was not valid JSON: {e}. "
+                        "Fix it and return ONLY valid JSON."
+                    ),
+                })
+                self._set_status("AI Architect: invalid JSON, retrying...")
+                self._launch_task()
+                return
+            self._finalize(f"AI Architect: invalid JSON ({e})")
+            return
+
+        self._build_and_finalize(gd)
+
+    def _build_and_finalize(self, gd):
+        """Create the graph on the main thread, then lay it out."""
+        if self.gen.clear_existing:
+            self.gen.location = (-1000, 0)
+            for n in [x for x in self.tree.nodes
+                      if x.bl_idname != "Qwen4NodeGraphGenerator"]:
+                self.tree.nodes.remove(n)
+            existing_map = None
+            base_x = 0.0
+        else:
+            existing_map = {
+                n.name: n for n in self.tree.nodes
+                if n.bl_idname != "Qwen4NodeGraphGenerator"
+            }
+            _, max_x = _snapshot_existing_nodes(self.tree)
+            base_x = 0.0 if max_x is None else max_x + 380.0
+
+        nc, lc, new_nodes = _build_graph(self.tree, gd, existing_map)
+        if nc == 0:
+            self._finalize("AI Architect: empty graph")
+            return
+
+        _auto_layout(self.tree, new_nodes, base_x=base_x)
+        self._finalize(f"Built: {nc} nodes, {lc} links")
+
+        if self.gen.auto_execute:
+            bpy.ops.qwen4.run_graph()
+
+    # -- status / UI helpers -------------------------------------------------
+
+    def _finalize(self, message):
+        global _active_runner
+        self.is_running = False
+        _active_runner = None
+        self._set_status(message)
+        self._tag_redraw()
+        print(f"[Qwen4 Architect] {message}")
+
+    def _set_status(self, message):
+        if self.scene is not None and hasattr(self.scene, "qwen4_props"):
+            self.scene.qwen4_props.last_status = message
+
+    def _tag_redraw(self):
+        wm = bpy.context.window_manager
+        if wm is None:
+            return
+        for win in wm.windows:
+            for area in win.screen.areas:
+                area.tag_redraw()
+
+
 class Qwen4NodeGraphGenerator(bpy.types.Node):
-    """AI Architect - builds a node graph from text."""
+    """AI Architect v2.0 - builds a node graph from text (non-blocking).
+
+    Non-blocking LLM generation (AsyncLLMTask + bpy.app.timers), Extend
+    Existing mode (adds nodes to the right of the current graph), topological
+    auto-layout and one automatic JSON retry.
+    """
     bl_idname = "Qwen4NodeGraphGenerator"
     bl_label = "Graph Generator (AI Architect)"
     bl_width_default = 340
     bl_icon = 'URL'
 
-    graph_prompt: bpy.props.StringProperty(name="РћРїРёСЃР°РЅРёРµ РіСЂР°С„Р°", default="", subtype='NONE')
-    clear_existing: bpy.props.BoolProperty(name="РћС‡РёСЃС‚РёС‚СЊ СЃС‚Р°СЂС‹Рµ РЅРѕРґС‹", default=True)
-    auto_execute: bpy.props.BoolProperty(name="РЎСЂР°Р·Сѓ Р·Р°РїСѓСЃС‚РёС‚СЊ РіСЂР°С„", default=False)
+    graph_prompt: bpy.props.StringProperty(name="Описание графа", default="", subtype='NONE')
+    clear_existing: bpy.props.BoolProperty(name="Очистить старые ноды", default=True)
+    auto_execute: bpy.props.BoolProperty(name="Сразу запустить граф", default=False)
 
     @classmethod
     def poll(cls, ntree):
@@ -136,12 +419,12 @@ class Qwen4NodeGraphGenerator(bpy.types.Node):
 
     def draw_buttons(self, context, layout):
         layout.prop(self, "graph_prompt", text="")
-        layout.prop(self, "clear_existing", text="РћС‡РёСЃС‚РёС‚СЊ СЃС‚Р°СЂС‹Рµ РЅРѕРґС‹")
-        layout.prop(self, "auto_execute", text="РЎСЂР°Р·Сѓ Р·Р°РїСѓСЃС‚РёС‚СЊ РіСЂР°С„")
+        layout.prop(self, "clear_existing", text="Очистить старые ноды")
+        layout.prop(self, "auto_execute", text="Сразу запустить граф")
         layout.separator()
         row = layout.row()
         row.scale_y = 1.4
-        row.operator("qwen4.build_ai_graph", text="РЎРѕР±СЂР°С‚СЊ РіСЂР°С„ (AI)", icon='NODETREE')
+        row.operator("qwen4.build_ai_graph", text="Собрать граф (AI)", icon='NODETREE')
 
     def execute(self):
         pass
@@ -154,6 +437,8 @@ class Qwen4_OT_build_ai_graph(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
 
     def execute(self, context):
+        global _active_runner
+
         tree = self._find_tree(context)
         if tree is None:
             self.report({'ERROR'}, "No Qwen4NodeTree found")
@@ -173,35 +458,14 @@ class Qwen4_OT_build_ai_graph(bpy.types.Operator):
             self.report({'WARNING'}, "Graph description is empty")
             return {'CANCELLED'}
 
-        try:
-            raw = self._request_llm(prompt)
-        except urllib.error.URLError as e:
-            self.report({'ERROR'}, f"Cannot connect: {e.reason}")
-            return {'CANCELLED'}
-        except Exception as e:  # noqa: BLE001
-            self.report({'ERROR'}, f"LLM failed: {e}")
+        if _active_runner is not None:
+            self.report({'WARNING'}, "AI Architect is already building a graph")
             return {'CANCELLED'}
 
-        try:
-            gd = json.loads(_extract_json(raw))
-        except json.JSONDecodeError as e:
-            self.report({'ERROR'}, f"Invalid JSON: {e}")
-            return {'CANCELLED'}
+        _active_runner = _ArchitectRunner(tree, gen, context.scene)
+        _active_runner.start()
 
-        if gen.clear_existing:
-            gen.location = (-1000, 0)
-            for n in [x for x in tree.nodes if x.bl_idname != "Qwen4NodeGraphGenerator"]:
-                tree.nodes.remove(n)
-
-        nc, lc = _build_graph(tree, gd, gen)
-        if nc == 0:
-            self.report({'WARNING'}, "Empty graph")
-            return {'CANCELLED'}
-
-        if gen.auto_execute:
-            bpy.ops.qwen4.run_graph()
-
-        self.report({'INFO'}, f"Built: {nc} nodes, {lc} links")
+        self.report({'INFO'}, "AI Architect started (non-blocking)")
         return {'FINISHED'}
 
     def _find_tree(self, context):
@@ -215,14 +479,6 @@ class Qwen4_OT_build_ai_graph(bpy.types.Operator):
         for t in bpy.data.node_groups:
             if t.bl_idname == "Qwen4NodeTree": return t
         return None
-
-    def _request_llm(self, prompt):
-        msgs = [{"role": "system", "content": _SYSTEM_PROMPT}, {"role": "user", "content": prompt}]
-        body = json.dumps({"model": "qwen4", "messages": msgs, "temperature": 0.0}, ensure_ascii=False).encode('utf-8')
-        req = urllib.request.Request("http://127.0.0.1:8080/v1/chat/completions", data=body, headers={'Content-Type': 'application/json'}, method='POST')
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            result = json.loads(resp.read().decode('utf-8'))
-        return result.get('choices', [{}])[0].get('message', {}).get('content', '') or ''
 
 
 CLASSES = (
