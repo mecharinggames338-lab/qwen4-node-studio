@@ -15,6 +15,7 @@ import bpy
 import bpy.app.handlers
 
 from ..bridge import basalt_server
+from ..node_graph.executor import get_backup_path
 from ..node_graph.llm_client import CODE_TEXT_DATABLOCK, ERROR_LOG_DATABLOCK
 from ..node_graph.node_architect import _auto_layout
 from ..node_graph.tree import get_or_create_tree
@@ -647,6 +648,10 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         # AI Graph Generator button
         row = layout.row()
         row.operator("qwen4.build_ai_graph", icon='NODETREE', text="Собрать граф (AI)")
+
+        # Clipboard quick-build button (v5.0)
+        row = layout.row()
+        row.operator("qwen4.paste_and_build_graph", icon='PASTEDOWN', text="Собрать граф из буфера")
         
         # Workspace button
         row = layout.row()
@@ -669,6 +674,10 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         op.folder_type = 'EXPORTS'
         row = box.row()
         row.operator("qwen4.show_last_error", icon='TEXT', text="Открыть лог / код")
+        row = box.row()
+        row.operator("qwen4.restore_backup", icon='LOOP_BACK', text="Откатить сцену (Backup)")
+        if props is not None:
+            box.prop(props, "auto_backup")
 
         # Tree info
         tree = None
@@ -884,7 +893,7 @@ class Qwen4_OT_auto_layout_graph(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
 
     def execute(self, context):
-        tree = get_or_create_tree(context.scene)
+        tree = _get_qwen4_tree(context)
         if tree is None or len(tree.nodes) == 0:
             self.report({'WARNING'}, "No nodes to arrange")
             return {'CANCELLED'}
@@ -954,6 +963,59 @@ class Qwen4_OT_show_last_error(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class Qwen4_OT_restore_backup(bpy.types.Operator):
+    """Reload the pre-run scene backup (qwen4_pre_run_backup.blend)."""
+    bl_idname = "qwen4.restore_backup"
+    bl_label = "Откатить сцену (Backup)"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    def execute(self, context):
+        path = get_backup_path()
+        if not os.path.isfile(path):
+            self.report({'WARNING'}, f"Backup not found: {path}")
+            return {'CANCELLED'}
+        try:
+            bpy.ops.wm.open_mainfile(filepath=path)
+        except Exception as exc:  # noqa: BLE001
+            self.report({'ERROR'}, f"Restore failed: {exc}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Scene restored from backup: {path}")
+        return {'FINISHED'}
+
+
+class Qwen4_OT_paste_and_build_graph(bpy.types.Operator):
+    """Build a node graph from the clipboard text via the AI Architect."""
+    bl_idname = "qwen4.paste_and_build_graph"
+    bl_label = "Собрать граф из буфера"
+    bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
+
+    def execute(self, context):
+        text = (context.window_manager.clipboard or "").strip()
+        if not text:
+            self.report({'WARNING'}, "Буфер обмена пуст")
+            return {'CANCELLED'}
+
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            tree = get_or_create_tree()
+
+        gen = None
+        for n in tree.nodes:
+            if n.bl_idname == "Qwen4NodeGraphGenerator":
+                gen = n
+                break
+        if gen is None:
+            gen = tree.nodes.new(type="Qwen4NodeGraphGenerator")
+            gen.location = (-1000, 0)
+
+        gen.graph_prompt = text
+        result = bpy.ops.qwen4.build_ai_graph()
+        if 'CANCELLED' in result:
+            return {'CANCELLED'}
+        self.report({'INFO'}, "AI Architect: сборка графа из буфера запущена")
+        return {'FINISHED'}
+
+
 def register_keymap():
     """Register the Node Editor Ctrl+Enter shortcut for qwen4.run_graph."""
     km = bpy.app.driver_namespace.get("_qwen4_node_editor_keymap")
@@ -994,4 +1056,6 @@ CLASSES = (
     Qwen4_OT_auto_layout_graph,
     Qwen4_OT_open_folder,
     Qwen4_OT_show_last_error,
+    Qwen4_OT_restore_backup,
+    Qwen4_OT_paste_and_build_graph,
 )

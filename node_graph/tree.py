@@ -88,6 +88,11 @@ class Qwen4SceneProps(bpy.types.PropertyGroup):
         default="",
         subtype='NONE',
     )
+    auto_backup: bpy.props.BoolProperty(
+        name="Авто-бэкап перед запуском",
+        description="Save a scene backup (qwen4_pre_run_backup.blend) before each graph execution",
+        default=True,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -10,10 +10,43 @@ Visual feedback via node.use_custom_color:
   ERROR   → red     (0.9, 0.1, 0.1)
 """
 
+import os
+import tempfile
 import traceback
 from enum import Enum
 
 import bpy
+
+# ---------------------------------------------------------------------------
+# Pre-run scene backup (safety net — v5.0 Asset & Safety Suite)
+# ---------------------------------------------------------------------------
+
+BACKUP_FILENAME = "qwen4_pre_run_backup.blend"
+
+
+def get_backup_path():
+    """Backup location: next to the saved .blend, else the system temp dir."""
+    if bpy.data.filepath:
+        return os.path.join(
+            os.path.dirname(bpy.data.filepath), BACKUP_FILENAME)
+    return os.path.join(tempfile.gettempdir(), BACKUP_FILENAME)
+
+
+def backup_scene():
+    """Save a copy of the current scene as the pre-run backup (non-fatal).
+
+    Uses ``save_as_mainfile(copy=True)`` so the user's current file remains
+    the main file. Returns the backup path, or None on failure.
+    """
+    path = get_backup_path()
+    try:
+        bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
+        print(f"[Qwen4 Exec] Pre-run backup saved: {path}")
+        return path
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Qwen4 Exec] Pre-run backup failed: {exc}")
+        return None
+
 
 # ---------------------------------------------------------------------------
 # Socket value helpers (for object reference passing)
@@ -361,6 +394,12 @@ class GraphRunner:
             f"Executing tree '{self.tree.name}' ({scope})",
             print_log=True,
         )
+        # Safety net: snapshot the scene before any node can mutate it.
+        props = (
+            getattr(self.scene, "qwen4_props", None) if self.scene else None
+        )
+        if props is not None and getattr(props, "auto_backup", False):
+            backup_scene()
         self._tag_redraw()
         bpy.app.timers.register(self._tick, first_interval=0.1)
         return True

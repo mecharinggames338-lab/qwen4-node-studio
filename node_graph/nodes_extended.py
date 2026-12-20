@@ -18,6 +18,8 @@ Nodes:
   Qwen4NodeVFXParticles    — particle / VFX emitter (sparks, steam, snow)
   Qwen4NodeSurfaceScatter  — Geometry Nodes surface scattering
   Qwen4NodeVideoRender     — animation MP4 render + frame preview
+  Qwen4NodeBatchQueue     — batch prompt queue from a Text datablock (v5.0)
+  Qwen4NodeAssetMarker   — mark object/materials as Blender assets (v5.0)
 """
 
 import ast
@@ -2379,6 +2381,269 @@ class Qwen4NodeVideoRender(bpy.types.Node):
 
 
 # ---------------------------------------------------------------------------
+# Batch Prompt Queue node (v5.0 Asset & Safety Suite)
+# ---------------------------------------------------------------------------
+
+_BATCH_QUEUE_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 Python scripting expert. "
+    "Generate a complete Python script that creates a new mesh object "
+    "matching the given task description. "
+    "The script must use bpy.data.meshes.new(), bpy.data.objects.new(), "
+    "and link the object to the scene collection. "
+    "Use bpy.context.temp_override() for context overrides. "
+    "All bpy operations must run at the top level of the script. "
+    "Do NOT use viewport/UI operators. Only use data-API operations. "
+    "Do NOT delete existing objects. "
+    "Return ONLY the Python code, no explanations."
+)
+
+
+class Qwen4NodeBatchQueue(bpy.types.Node):
+    """Process a queue of generation tasks from a Text datablock.
+
+    Non-blocking: for every non-empty line of the selected Text block the
+    node requests an object generation from the LLM (offset along X by
+    ``index * spacing_x``, named ``Batch_01``, ``Batch_02``, ...), executes
+    the returned code and tracks the last created object. Outputs the last
+    processed task text and the last created object.
+    """
+    bl_idname = "Qwen4NodeBatchQueue"
+    bl_label = "Batch Prompt Queue"
+    bl_width_default = 320
+    bl_icon = 'OUTLINER_OB_FONT'
+
+    text_block: bpy.props.PointerProperty(
+        name="Task List",
+        description="Text datablock with one task per line",
+        type=bpy.types.Text,
+    )
+    spacing_x: bpy.props.FloatProperty(
+        name="Spacing X",
+        description="X-axis offset between generated objects",
+        default=2.5,
+    )
+    api_url: bpy.props.StringProperty(
+        name="API URL",
+        description="OpenAI-compatible chat completions endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        subtype='NONE',
+    )
+    model_name: bpy.props.StringProperty(
+        name="Model",
+        default="qwen4",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 320
+        self.use_custom_color = True
+        self.color = (0.18, 0.28, 0.42)
+        self.outputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.outputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "text_block", text="")
+        layout.prop(self, "spacing_x", text="Spacing X")
+        layout.prop(self, "api_url", text="URL")
+        layout.prop(self, "model_name", text="Model")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
+    def async_run(self):
+        """Generator: yields an AsyncLLMTask for each queued task line."""
+        self.last_error = ""
+        last_prompt = ""
+        last_obj = None
+
+        if self.text_block is None:
+            self.last_error = "No Text datablock selected"
+            return
+        lines = [
+            ln.strip()
+            for ln in self.text_block.as_string().splitlines()
+            if ln.strip()
+        ]
+        if not lines:
+            self.last_error = "Text block is empty"
+            return
+
+        api_url = self.api_url
+        model_name = self.model_name
+        total = len(lines)
+
+        for index, line in enumerate(lines):
+            obj_name = f"Batch_{index + 1:02d}"
+            offset_x = index * self.spacing_x
+            user_content = (
+                f"{line}\n\n"
+                f"IMPORTANT: Name the new object '{obj_name}' and offset it "
+                f"along the X axis by {offset_x:.2f} units "
+                f"(set obj.location.x = {offset_x:.2f}). "
+                f"This is task {index + 1} of {total}."
+            )
+            print(f"[Qwen4 BatchQueue] Task {index + 1}/{total}: {line[:60]}")
+
+            task = AsyncLLMTask(
+                lambda _uc=user_content: generate_code(
+                    _BATCH_QUEUE_SYSTEM_PROMPT, _uc, api_url, model_name,
+                )
+            )
+            completed = yield task
+            last_prompt = line
+
+            if completed.error is not None:
+                err = completed.error
+                if isinstance(err, urllib.error.URLError):
+                    self.last_error = f"Connection error: {err.reason}"
+                    print(f"[Qwen4 BatchQueue] Connection error: {err.reason}")
+                else:
+                    self.last_error = str(err)
+                    print(f"[Qwen4 BatchQueue] Error: {err}")
+                continue
+
+            code = completed.code or ""
+            if not code:
+                self.last_error = f"Empty response for task {index + 1}"
+                continue
+
+            # Execute the generated code immediately
+            try:
+                exec(code, {"bpy": bpy})  # noqa: S102
+                new_obj = bpy.data.objects.get(obj_name)
+                if new_obj is None:
+                    # Fallback: find the most recently added object
+                    new_obj = bpy.context.view_layer.objects.active
+                if new_obj is not None:
+                    last_obj = new_obj
+                    print(f"[Qwen4 BatchQueue] Created: {new_obj.name}")
+                else:
+                    print(f"[Qwen4 BatchQueue] Task {index + 1}: no object found")
+            except Exception as e:  # noqa: BLE001
+                self.last_error = f"Exec error (task {index + 1}): {e}"
+                print(f"[Qwen4 BatchQueue] Exec error: {e}")
+
+        _set_output(self, "Prompt", last_prompt)
+        _set_output(self, "Target", last_obj)
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
+
+
+# ---------------------------------------------------------------------------
+# Asset Marker node (v5.0 Asset & Safety Suite)
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeAssetMarker(bpy.types.Node):
+    """Mark the target object (and its materials) as a Blender asset.
+
+    Calls ``asset_mark()`` + ``asset_generate_preview()`` and adds the
+    configured tags, so the object immediately appears in the Blender
+    Asset Browser. Target comes from the input socket or, when empty,
+    from the active scene object.
+    """
+    bl_idname = "Qwen4NodeAssetMarker"
+    bl_label = "Mark as Blender Asset"
+    bl_width_default = 280
+    bl_icon = 'ASSET_MANAGER'
+
+    mark_object: bpy.props.BoolProperty(
+        name="Пометить объект",
+        description="Mark the object itself as an asset",
+        default=True,
+    )
+    mark_materials: bpy.props.BoolProperty(
+        name="Пометить материалы",
+        description="Mark all object materials as assets",
+        default=True,
+    )
+    asset_tags: bpy.props.StringProperty(
+        name="Теги (через запятую)",
+        description="Comma-separated tags added to the asset data",
+        default="Qwen4, AI_Generated",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "mark_object")
+        layout.prop(self, "mark_materials")
+        layout.prop(self, "asset_tags", text="Теги")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
+    @staticmethod
+    def _add_tags(id_block, tags):
+        """Add missing tags to an asset's tag list."""
+        existing = {t.name for t in id_block.asset_data.tags}
+        for tag in tags:
+            if tag not in existing:
+                id_block.asset_data.tags.new(tag)
+
+    def execute(self):
+        self.last_error = ""
+        obj = _get_socket_value(self.inputs.get("Target"))
+        if obj is None:
+            obj = bpy.context.view_layer.objects.active
+        if obj is None:
+            self.last_error = "No target object (socket or active)"
+            _set_output(self, "Target", None)
+            return
+
+        tags = [t.strip() for t in self.asset_tags.split(",") if t.strip()]
+        try:
+            if self.mark_object:
+                if obj.asset_data is None:
+                    obj.asset_mark()
+                self._add_tags(obj, tags)
+                try:
+                    obj.asset_generate_preview()
+                except Exception as exc:  # noqa: BLE001
+                    # Preview needs a UI context; marking still succeeded.
+                    print(f"[Qwen4 AssetMarker] preview failed: {exc}")
+            if self.mark_materials:
+                for slot in obj.material_slots:
+                    mat = slot.material
+                    if mat is None:
+                        continue
+                    if mat.asset_data is None:
+                        mat.asset_mark()
+                    self._add_tags(mat, tags)
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = f"Asset mark failed: {exc}"
+            print(f"[Qwen4 AssetMarker] {exc}")
+
+        _set_output(self, "Target", obj)
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
@@ -2402,4 +2667,6 @@ CLASSES = (
     Qwen4NodeVFXParticles,
     Qwen4NodeSurfaceScatter,
     Qwen4NodeVideoRender,
+    Qwen4NodeBatchQueue,
+    Qwen4NodeAssetMarker,
 )

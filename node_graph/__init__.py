@@ -64,6 +64,8 @@ def _add_qwen4_nodes_to_menu(self, context):
     row = box.row()
     row.operator("node.add_node", text="PBR Texture Folder Loader", icon='IMAGE_DATA').type = "Qwen4NodePBRFolderLoader"
     row.operator("node.add_node", text="Chat Prompt Refiner", icon='CONSOLE').type = "Qwen4NodeChatRefiner"
+    row = box.row()
+    row.operator("node.add_node", text="Batch Prompt Queue", icon='OUTLINER_OB_FONT').type = "Qwen4NodeBatchQueue"
     
     # Submenu 2: AI Generators
     box = layout.box()
@@ -118,6 +120,8 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Multi-Mat to 1 Atlas Baker", icon='RENDER_RESULT').type = "Qwen4NodeMultiMatBaker"
     row.operator("node.add_node", text="Collection & Prefab Group", icon='OUTLINER_COLLECTION').type = "Qwen4NodeSceneOrganizer"
     row.operator("node.add_node", text="Multi-Cam Timeline Switcher", icon='CAMERA_DATA').type = "Qwen4NodeCameraSwitcher"
+    row = box.row()
+    row.operator("node.add_node", text="Mark as Blender Asset", icon='ASSET_MANAGER').type = "Qwen4NodeAssetMarker"
 
 
 def register():
