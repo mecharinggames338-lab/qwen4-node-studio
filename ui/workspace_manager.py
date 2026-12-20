@@ -522,17 +522,29 @@ def _serialize_node_props(node):
 
 
 def _serialize_tree(tree):
-    """Serialize a node tree (nodes + locations + props + links) to a dict."""
+    """Serialize a node tree (nodes + locations + props + links) to a dict.
+
+    NodeFrames are persisted too (with ``width``/``height``); parented nodes
+    keep their frame-relative ``location`` plus a ``parent`` name reference so
+    the stage grouping survives a save/load round-trip.
+    """
     nodes = []
     for idx, node in enumerate(tree.nodes):
         loc = node.location
-        nodes.append({
+        entry = {
             "id": idx,
             "type": node.bl_idname,
             "name": node.name,
             "location": [round(float(loc[0]), 1), round(float(loc[1]), 1)],
             "props": _serialize_node_props(node),
-        })
+        }
+        if node.bl_idname == "NodeFrame":
+            entry["width"] = round(float(node.width), 1)
+            entry["height"] = round(float(node.height), 1)
+            entry["label"] = node.label
+        elif node.parent is not None:
+            entry["parent"] = node.parent.name
+        nodes.append(entry)
     links = [{
         "from_node": link.from_node.name,
         "from_socket": link.from_socket.name,
@@ -560,6 +572,7 @@ def _deserialize_tree(tree, data):
 
     name_map = {}
     nc = 0
+    frame_names = set()
     for nd in data.get("nodes", []):
         ntype = nd.get("type", "")
         if not ntype:
@@ -577,9 +590,38 @@ def _deserialize_tree(tree, data):
         loc = nd.get("location")
         if loc and len(loc) >= 2:
             node.location = (loc[0], loc[1])
+        if ntype == "NodeFrame":
+            # Frames are created before their children are parented below.
+            w = nd.get("width")
+            h = nd.get("height")
+            if w:
+                node.width = float(w)
+            if h:
+                node.height = float(h)
+            flabel = nd.get("label")
+            if flabel:
+                node.label = flabel
+            frame_names.add(node.name)
         _deserialize_node_props(node, nd.get("props", {}))
         name_map[node.name] = node
         nc += 1
+
+    # Re-attach parented nodes to their frames (after all frames exist).
+    # ``parent=`` rebases ``location`` to frame-relative while preserving the
+    # canvas position, so position each child at its absolute spot first.
+    for nd in data.get("nodes", []):
+        parent_name = nd.get("parent")
+        if not parent_name or parent_name not in frame_names:
+            continue
+        node = name_map.get(nd.get("name"))
+        frame = name_map.get(parent_name)
+        if node is None or frame is None:
+            continue
+        loc = nd.get("location")
+        if loc and len(loc) >= 2:
+            node.location = (frame.location.x + loc[0],
+                             frame.location.y + loc[1])
+        node.parent = frame
 
     lc = 0
     for ld in data.get("links", []):
@@ -688,7 +730,7 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         if tree:
             box = layout.box()
             box.label(text=f"Tree: {tree.name}", icon='NODETREE')
-            box.label(text=f"Nodes: {len(tree.nodes)}")
+            box.label(text=f"Nodes: {len([n for n in tree.nodes if n.bl_idname != 'NodeFrame'])}")
             box.label(text=f"Links: {len(tree.links)}")
         else:
             layout.label(text="No Qwen4 tree found", icon='INFO')
@@ -898,8 +940,14 @@ class Qwen4_OT_auto_layout_graph(bpy.types.Operator):
             self.report({'WARNING'}, "No nodes to arrange")
             return {'CANCELLED'}
 
-        _auto_layout(tree, list(tree.nodes), 0, 250, 150)
-        self.report({'INFO'}, f"Auto-arranged {len(tree.nodes)} node(s)")
+        # Frames are visual grouping only: drop them (children become
+        # unparented, keeping their canvas position) and arrange the rest.
+        frames = [n for n in tree.nodes if n.bl_idname == "NodeFrame"]
+        for f in frames:
+            tree.nodes.remove(f)
+        nodes = [n for n in tree.nodes if n.bl_idname != "NodeFrame"]
+        _auto_layout(tree, nodes, 0, 250, 150)
+        self.report({'INFO'}, f"Auto-arranged {len(nodes)} node(s)")
         return {'FINISHED'}
 
 

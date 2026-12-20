@@ -90,6 +90,11 @@ _STATUS_COLORS = {
 }
 
 
+def _is_frame(node):
+    """True for NodeFrame nodes — visual grouping only, never executed."""
+    return node.bl_idname == "NodeFrame"
+
+
 def _set_node_status(node, status: NodeStatus):
     """Apply visual status feedback to a node."""
     color = _STATUS_COLORS.get(status)
@@ -107,6 +112,8 @@ def _restore_node_colors(tree, original_colors, error_nodes):
     Implicitly returns None to unregister the one-shot timer.
     """
     for node in tree.nodes:
+        if _is_frame(node):
+            continue
         if node in original_colors and node not in error_nodes:
             orig_color, orig_use_custom = original_colors[node]
             node.use_custom_color = orig_use_custom
@@ -129,6 +136,8 @@ def _build_dependency_graph(tree):
     """Build adjacency list: node → set of nodes it depends on (inputs from)."""
     deps = {}
     for node in tree.nodes:
+        if _is_frame(node):
+            continue
         deps[node] = set()
         for inp in node.inputs:
             for link in inp.links:
@@ -156,6 +165,8 @@ def _topological_sort_dfs(tree):
         order.append(node)
 
     for node in tree.nodes:
+        if _is_frame(node):
+            continue
         if node not in visited:
             dfs(node)
 
@@ -169,9 +180,9 @@ def _topological_sort_subset(tree, nodes):
     whose both ends belong to *nodes*, so a sub-graph can be executed without
     dragging in the rest of the tree.
     """
-    node_set = set(nodes)
+    node_set = {n for n in nodes if not _is_frame(n)}
     deps = {}
-    for node in nodes:
+    for node in node_set:
         deps[node] = set()
         for inp in node.inputs:
             for link in inp.links:
@@ -193,7 +204,7 @@ def _topological_sort_subset(tree, nodes):
         visited.add(node)
         order.append(node)
 
-    for node in nodes:
+    for node in node_set:
         if node not in visited:
             dfs(node)
 
@@ -234,18 +245,23 @@ def execute_tree(tree, context=None):
     original_colors = {}  # Save original colors for restoration
     error_nodes = set()   # Track nodes that failed
 
-    # Save original colors before execution
+    # Save original colors before execution (frames keep their stage colour)
     for node in tree.nodes:
+        if _is_frame(node):
+            continue
         original_colors[node] = (tuple(node.color), node.use_custom_color)
 
     # Reset all node statuses
     for node in tree.nodes:
+        if _is_frame(node):
+            continue
         _set_node_status(node, NodeStatus.IDLE)
 
+    exec_nodes = [n for n in tree.nodes if not _is_frame(n)]
     _set_scene_status(
         context,
         f"Executing tree '{tree.name}' "
-        f"({len(tree.nodes)} nodes, {len(tree.links)} links)",
+        f"({len(exec_nodes)} nodes, {len(tree.links)} links)",
     )
 
     try:
@@ -253,7 +269,7 @@ def execute_tree(tree, context=None):
         print(f"[Qwen4 Exec] Execution order: {[n.name for n in execution_order]}")
     except RuntimeError as e:
         # Cycle detected — mark all nodes as error
-        for node in tree.nodes:
+        for node in exec_nodes:
             _set_node_status(node, NodeStatus.ERROR)
         results.append(("__graph__", NodeStatus.ERROR, str(e)))
         _set_scene_status(context, f"ERROR: Cycle detected: {e}")
@@ -358,6 +374,7 @@ class GraphRunner:
             self.nodes_subset if self.nodes_subset is not None
             else list(self.tree.nodes)
         )
+        target_nodes = [n for n in target_nodes if not _is_frame(n)]
         self.original_colors = {}
         for node in target_nodes:
             self.original_colors[node] = (
@@ -387,7 +404,7 @@ class GraphRunner:
             scope = f"subgraph ({len(self.order)} nodes)"
         else:
             scope = (
-                f"{len(self.tree.nodes)} nodes, "
+                f"{len(target_nodes)} nodes, "
                 f"{len(self.tree.links)} links"
             )
         self._set_status(
@@ -627,6 +644,12 @@ class Qwen4_OT_run_selected(bpy.types.Operator):
         active = tree.nodes.active
         if active is None:
             self.report({'WARNING'}, "No active node selected")
+            return {'CANCELLED'}
+        if active.bl_idname == "NodeFrame":
+            self.report(
+                {'WARNING'},
+                "Cannot run a frame — select a functional node inside it",
+            )
             return {'CANCELLED'}
 
         scene = getattr(context, "scene", None)

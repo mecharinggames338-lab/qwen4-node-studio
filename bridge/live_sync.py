@@ -134,6 +134,8 @@ def _handle_export(body):
     }
 
     for node in tree.nodes:
+        if node.bl_idname == "NodeFrame":
+            continue  # frames are visual grouping only
         node_info = {
             "name": node.name,
             "type": node.bl_idname,

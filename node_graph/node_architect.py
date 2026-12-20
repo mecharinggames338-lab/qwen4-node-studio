@@ -22,7 +22,7 @@ NODE TYPES (46):
 7. Qwen4NodeExecCode - In:[0]"Code"(str) Out:[0]"Result",[1]"Log"(str) Props:max_retries(int),save_to_text(bool)
 8. Qwen4NodeGameDevPrep - In:[0]"Object"(obj) Out:[0]"Result"(str) Props:do_smart_uv,do_normals,do_color_id,do_collision(bool),uv_island_margin(float)
 9. Qwen4NodeSelectObject - Out:[0]"Object"(obj) Props:target_object(obj)
-10. Qwen4NodePromptCombiner - In:[0]"Main Prompt",[1]"Style / Rules"(str) Out:[0]"Combined"(str)
+10. Qwen4NodePromptCombiner - In:[0]"Main Prompt",[1]"Style / Rules"(str) Out:[0]"Combined"(str) Props:style_preset(enum:CUSTOM,GAMEDEV,STYLIZED,GEONODES,HARDSURFACE),style_text(str)
 11. Qwen4NodeGeoNodes - In:[0]"Prompt",[1]"Context"(str),[2]"Target"(obj) Out:[0]"Code"(str)
 12. Qwen4NodeShaderPBR - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
 13. Qwen4NodeAutoRig - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
@@ -61,23 +61,91 @@ NODE TYPES (46):
 46. Qwen4NodePoseController - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:pose_action(enum:RESET,FLIP_X,SAVE_ASSET,default=RESET),pose_name(str,default="Qwen4_Pose"). Armature pose tool: RESET restores rest-pose transforms, FLIP_X mirrors the pose across X (pose.copy + pose.paste flipped), SAVE_ASSET marks the pose as a Pose Asset.
 """
 
+# Few-shot graph examples (verified socket names) so the model learns the
+# mandatory pipeline shapes. Locations are illustrative only - _auto_layout
+# re-positions every node topologically after the build.
+_FEWSHOT_QC = json.dumps({
+    "nodes": [
+        {"id": 0, "type": "Qwen4NodePrompt", "location": [0, 0],
+         "props": {"prompt_text": "A stylized fox character with a big bushy tail, friendly standing pose, game-ready"}},
+        {"id": 1, "type": "Qwen4NodePromptCombiner", "location": [380, 0],
+         "props": {"style_preset": "STYLIZED"}},
+        {"id": 2, "type": "Qwen4NodeLLM", "location": [760, 0],
+         "props": {"mode": "MESH"}},
+        {"id": 3, "type": "Qwen4NodeExecCode", "location": [1140, 0]},
+        {"id": 4, "type": "Qwen4NodeMultiViewVision", "location": [1520, -240]},
+        {"id": 5, "type": "Qwen4NodeImagePreview", "location": [1900, -240]},
+        {"id": 6, "type": "Qwen4NodeVisionCritic", "location": [1900, 120]},
+        {"id": 7, "type": "Qwen4NodeExecCode", "location": [2280, 120]},
+    ],
+    "links": [
+        {"from_node": 0, "from_socket": "Prompt", "to_node": 1, "to_socket": "Main Prompt"},
+        {"from_node": 1, "from_socket": "Combined", "to_node": 2, "to_socket": "Prompt"},
+        {"from_node": 2, "from_socket": "Code", "to_node": 3, "to_socket": "Code"},
+        {"from_node": 2, "from_socket": "Code", "to_node": 6, "to_socket": "Code"},
+        {"from_node": 0, "from_socket": "Prompt", "to_node": 6, "to_socket": "Prompt"},
+        {"from_node": 4, "from_socket": "Image", "to_node": 5, "to_socket": "Image"},
+        {"from_node": 4, "from_socket": "Image", "to_node": 6, "to_socket": "Image"},
+        {"from_node": 6, "from_socket": "Code", "to_node": 7, "to_socket": "Code"},
+    ],
+}, ensure_ascii=False)
+
+_FEWSHOT_GAMEDEV = json.dumps({
+    "nodes": [
+        {"id": 0, "type": "Qwen4NodePrompt", "location": [0, 0],
+         "props": {"prompt_text": "A hard-surface sci-fi cargo crate with panel lines and beveled edges, UE5-ready game asset"}},
+        {"id": 1, "type": "Qwen4NodePromptCombiner", "location": [380, 0],
+         "props": {"style_preset": "HARDSURFACE"}},
+        {"id": 2, "type": "Qwen4NodeLLM", "location": [760, 0],
+         "props": {"mode": "MESH"}},
+        {"id": 3, "type": "Qwen4NodeExecCode", "location": [1140, 0]},
+        {"id": 4, "type": "Qwen4NodeMultiViewVision", "location": [1520, -240]},
+        {"id": 5, "type": "Qwen4NodeImagePreview", "location": [1900, -240]},
+        {"id": 6, "type": "Qwen4NodeVisionCritic", "location": [1900, 120]},
+        {"id": 7, "type": "Qwen4NodeExecCode", "location": [2280, 120]},
+        {"id": 8, "type": "Qwen4NodeMeshPolish", "location": [2660, 120]},
+        {"id": 9, "type": "Qwen4NodeGameDevPrep", "location": [3040, 120]},
+        {"id": 10, "type": "Qwen4NodeBatchExport", "location": [3420, 120],
+         "props": {"export_format": "FBX"}},
+        {"id": 11, "type": "Qwen4NodeStudioLightCam", "location": [1520, 480]},
+        {"id": 12, "type": "Qwen4NodeExecCode", "location": [1900, 480]},
+        {"id": 13, "type": "Qwen4NodeRenderOutput", "location": [2280, 480]},
+        {"id": 14, "type": "Qwen4NodeImagePreview", "location": [2660, 480]},
+    ],
+    "links": [
+        {"from_node": 0, "from_socket": "Prompt", "to_node": 1, "to_socket": "Main Prompt"},
+        {"from_node": 1, "from_socket": "Combined", "to_node": 2, "to_socket": "Prompt"},
+        {"from_node": 2, "from_socket": "Code", "to_node": 3, "to_socket": "Code"},
+        {"from_node": 2, "from_socket": "Code", "to_node": 6, "to_socket": "Code"},
+        {"from_node": 0, "from_socket": "Prompt", "to_node": 6, "to_socket": "Prompt"},
+        {"from_node": 4, "from_socket": "Image", "to_node": 5, "to_socket": "Image"},
+        {"from_node": 4, "from_socket": "Image", "to_node": 6, "to_socket": "Image"},
+        {"from_node": 6, "from_socket": "Code", "to_node": 7, "to_socket": "Code"},
+        {"from_node": 8, "from_socket": "Target", "to_node": 9, "to_socket": "Object"},
+        {"from_node": 0, "from_socket": "Prompt", "to_node": 11, "to_socket": "Prompt"},
+        {"from_node": 11, "from_socket": "Code", "to_node": 12, "to_socket": "Code"},
+        {"from_node": 13, "from_socket": "Image", "to_node": 14, "to_socket": "Image"},
+    ],
+}, ensure_ascii=False)
 _SYSTEM_PROMPT = (
-    "You are a Blender node-graph architect. "
+    "You are a Blender 5.1 node-graph architect. "
     "Design a node graph using ONLY the node types listed below. "
     "\n\n" + _NODE_CATALOGUE + "\n\n"
     "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
     "Rules: unique int ids from 0, type=one of 46 bl_idnames, location=[x,y], props optional, links connect socket names by id; from_node/to_node may be an int id (a new node) or a string node name (an existing node on the canvas, Extend mode). "
-    "Use Qwen4NodeReferenceImage to feed a reference image into Qwen4NodeLLM or Qwen4NodeGeoNodes; use Qwen4NodeAutoLOD and Qwen4NodeTextureBaker in the mesh pipeline. "
-    "Use Qwen4NodeMultiViewVision to capture 4 angles of an object for vision analysis; use Qwen4NodeVariantLoop to generate batch object variants; use Qwen4NodeAnimator for keyframe animation generation. "
-    "Use Qwen4NodeImagePreview to visually inspect a Base64 image inside the graph; use Qwen4NodeIterativeRefiner to run a vision-guided 360-degree refine loop on a target object. "
-    "Use Qwen4NodeStudioLightCam to set up 3-point lighting and a target camera; use Qwen4NodePhysicsSim to add cloth/rigid-body simulation; use Qwen4NodeRenderOutput to render a Cycles frame with bloom and feed it into Qwen4NodeImagePreview. "
-    "Use Qwen4NodeVFXParticles to emit sparks/steam/snow; use Qwen4NodeSurfaceScatter to instance objects over a surface with Geometry Nodes; use Qwen4NodeVideoRender to render an MP4 animation and preview a frame. "
-    "Use Qwen4NodePBRFolderLoader to auto-build a PBR material from a texture folder; use Qwen4NodeChatRefiner for surgical point-edits of existing code; use Qwen4NodeTerrainBuilder for procedural terrain + biome shaders. "
-    "Use Qwen4NodeBooleanKitbash to cut/union/intersect objects; use Qwen4NodeClonerArray for linear/radial object arrays; use Qwen4NodeCameraSwitcher to set up multi-camera timeline cuts. "
-    "Use Qwen4NodeBatchQueue to process a list of generation tasks from a Text datablock; use Qwen4NodeAssetMarker to mark generated objects and materials as Blender assets. "
-    "Use Qwen4NodeGlobalHub to broadcast shared project name / export dir / seed across branches; use Qwen4NodeWorldEnv to set up a physical-sky, dark-studio or cyber-neon world; use Qwen4NodeAudioReactor to animate a target from an audio file; use Qwen4NodePoseController to reset / mirror / asset-save an armature pose. "
-    "Use Qwen4NodeCurveArchitect for LLM-generated curve splines and pipes; use Qwen4NodeGreebleDetailer for Geometry Nodes sci-fi panel greeble; use Qwen4NodeSymmetryMirror for mirror/bisect welding; use Qwen4NodeVoxelRemesh for voxel remesh + smoothing; use Qwen4NodeMultiMatBaker to bake all materials into one atlas; use Qwen4NodeSceneOrganizer to group a prefab into a collection. "
-    "For complex models or assets, chain Qwen4NodePrompt + Qwen4NodePromptCombiner (fill the Style / Rules input with Blender 5.1 topology rules) and feed the Combined output into the generators (Qwen4NodeLLM, Qwen4NodeGeoNodes, Qwen4NodeShaderPBR). "
+    "\n"
+    "MANDATORY PIPELINE RULES - apply to EVERY graph you design:\n"
+    "R1 PROMPT CHAIN: always start with Qwen4NodePrompt; wire its 'Prompt' output into Qwen4NodePromptCombiner 'Main Prompt' and set the style_preset prop (STYLIZED / GAMEDEV / GEONODES / HARDSURFACE); wire 'Combined' into the generator (Qwen4NodeLLM / Qwen4NodeGeoNodes / Qwen4NodeShaderPBR).\n"
+    "R2 VISUAL QC LOOP: after the build Qwen4NodeExecCode ALWAYS add a vision loop - Qwen4NodeMultiViewVision captures the object and its 'Image' output feeds Qwen4NodeImagePreview AND Qwen4NodeVisionCritic 'Image'; the generated code feeds VisionCritic 'Code' and the prompt feeds VisionCritic 'Prompt'; VisionCritic 'Code' then feeds a second Qwen4NodeExecCode that applies the fix. (Qwen4NodeIterativeRefiner is an acceptable one-node alternative.)\n"
+    "R3 GAME-DEV EXPORT: for game assets chain Qwen4NodeMeshPolish -> Qwen4NodeGameDevPrep -> Qwen4NodeBatchExport (set export_format to FBX or GLB).\n"
+    "R4 RENDER & PREVIEW: to present the result set up lighting/world with Qwen4NodeWorldEnv or Qwen4NodeStudioLightCam (its 'Code' output -> Qwen4NodeExecCode), then Qwen4NodeRenderOutput or Qwen4NodeVideoRender -> Qwen4NodeImagePreview.\n"
+    "\n"
+    "Other nodes (use when the request calls for them): Qwen4NodeSceneContext, Qwen4NodeViewportVision, Qwen4NodeReferenceImage, Qwen4NodeSelectObject, Qwen4NodeAutoLOD, Qwen4NodeTextureBaker, Qwen4NodeVariantLoop, Qwen4NodeAnimator, Qwen4NodePhysicsSim, Qwen4NodeVFXParticles, Qwen4NodeSurfaceScatter, Qwen4NodePBRFolderLoader, Qwen4NodeChatRefiner, Qwen4NodeTerrainBuilder, Qwen4NodeBooleanKitbash, Qwen4NodeClonerArray, Qwen4NodeCameraSwitcher, Qwen4NodeBatchQueue, Qwen4NodeAssetMarker, Qwen4NodeGlobalHub, Qwen4NodeAudioReactor, Qwen4NodePoseController, Qwen4NodeCurveArchitect, Qwen4NodeGreebleDetailer, Qwen4NodeSymmetryMirror, Qwen4NodeVoxelRemesh, Qwen4NodeMultiMatBaker, Qwen4NodeSceneOrganizer.\n"
+    "\n"
+    "EXAMPLE 1 - stylized character with a 360-degree visual QC loop (R1+R2):\n"
+    + _FEWSHOT_QC + "\n\n"
+    "EXAMPLE 2 - hard-surface game asset: visual QC + UE5 export + rendered preview (R1+R2+R3+R4):\n"
+    + _FEWSHOT_GAMEDEV + "\n\n"
     "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
 )
 
@@ -133,6 +201,8 @@ def _snapshot_existing_nodes(tree, exclude_gen=True):
     snapshot = []
     max_x = None
     for node in tree.nodes:
+        if node.bl_idname == "NodeFrame":
+            continue
         if exclude_gen and node.bl_idname == "Qwen4NodeGraphGenerator":
             continue
         outputs = [
@@ -227,6 +297,112 @@ def _auto_layout(tree, new_nodes, base_x=0.0, x_step=380.0, y_step=280.0):
         x = base_x + d * x_step
         for row, n in enumerate(nodes):
             n.location = (x, row * y_step)
+
+
+# Stage grouping: map each node bl_idname to a pipeline stage (1-4).
+_STAGE_LABELS = (
+    "1. Ввод и Промпты",
+    "2. Генерация",
+    "3. Оптимизация и Материалы",
+    "4. Финализация и Экспорт",
+)
+_STAGE_COLORS = (
+    (0.25, 0.30, 0.42),
+    (0.32, 0.24, 0.42),
+    (0.24, 0.36, 0.30),
+    (0.42, 0.32, 0.24),
+)
+_STAGE_BY_TYPE = {
+    # Stage 1 - input & prompts
+    "Qwen4NodePrompt": 1,
+    "Qwen4NodeSceneContext": 1,
+    "Qwen4NodeViewportVision": 1,
+    "Qwen4NodeReferenceImage": 1,
+    "Qwen4NodeMultiViewVision": 1,
+    "Qwen4NodeSelectObject": 1,
+    "Qwen4NodePromptCombiner": 1,
+    "Qwen4NodeGlobalHub": 1,
+    # Stage 2 - generation
+    "Qwen4NodeLLM": 2,
+    "Qwen4NodeExecCode": 2,
+    "Qwen4NodeGeoNodes": 2,
+    "Qwen4NodeShaderPBR": 2,
+    "Qwen4NodeAutoRig": 2,
+    "Qwen4NodeVisionCritic": 2,
+    "Qwen4NodeVariantLoop": 2,
+    "Qwen4NodeAnimator": 2,
+    "Qwen4NodeIterativeRefiner": 2,
+    "Qwen4NodePhysicsSim": 2,
+    "Qwen4NodeVFXParticles": 2,
+    "Qwen4NodeSurfaceScatter": 2,
+    "Qwen4NodeChatRefiner": 2,
+    "Qwen4NodeTerrainBuilder": 2,
+    "Qwen4NodeBooleanKitbash": 2,
+    "Qwen4NodeClonerArray": 2,
+    "Qwen4NodeCurveArchitect": 2,
+    "Qwen4NodeGreebleDetailer": 2,
+    "Qwen4NodeSymmetryMirror": 2,
+    "Qwen4NodeVoxelRemesh": 2,
+    "Qwen4NodeBatchQueue": 2,
+    "Qwen4NodeAudioReactor": 2,
+    "Qwen4NodePoseController": 2,
+    # Stage 3 - optimization & materials
+    "Qwen4NodeMeshPolish": 3,
+    "Qwen4NodeAutoLOD": 3,
+    "Qwen4NodeTextureBaker": 3,
+    "Qwen4NodePBRFolderLoader": 3,
+    "Qwen4NodeMultiMatBaker": 3,
+    "Qwen4NodeSceneOrganizer": 3,
+    "Qwen4NodeAssetMarker": 3,
+    # Stage 4 - finalization & export
+    "Qwen4NodeGameDevPrep": 4,
+    "Qwen4NodeBatchExport": 4,
+    "Qwen4NodeImagePreview": 4,
+    "Qwen4NodeStudioLightCam": 4,
+    "Qwen4NodeRenderOutput": 4,
+    "Qwen4NodeVideoRender": 4,
+    "Qwen4NodeCameraSwitcher": 4,
+    "Qwen4NodeWorldEnv": 4,
+}
+
+
+def _group_into_frames(tree, nodes, margin=40.0):
+    """Group *nodes* into stage NodeFrames by pipeline stage.
+
+    For every non-empty stage a NodeFrame is created whose bounds enclose all
+    member nodes (with *margin* padding); the nodes are then parented to it.
+    Parenting rebases each child ``location`` to ``absolute - frame.location``
+    while preserving its on-canvas position, so the layout set by
+    :func:`_auto_layout` is kept. Frames are skipped by the executor, the
+    serializer and the auto-arrange operator.
+    """
+    if not nodes:
+        return
+    buckets = {}
+    for n in nodes:
+        if n.bl_idname == "NodeFrame":
+            continue
+        stage = _STAGE_BY_TYPE.get(n.bl_idname)
+        if stage is None:
+            continue
+        buckets.setdefault(stage, []).append(n)
+
+    for stage, members in buckets.items():
+        min_x = min(n.location.x for n in members)
+        min_y = min(n.location.y for n in members)
+        max_x = max(n.location.x + n.width for n in members)
+        max_y = max(n.location.y + n.height for n in members)
+
+        frame = tree.nodes.new(type="NodeFrame")
+        frame.label = _STAGE_LABELS[stage - 1]
+        frame.shrink = False
+        frame.use_custom_color = True
+        frame.color = _STAGE_COLORS[stage - 1]
+        frame.location = (min_x - margin, min_y - margin)
+        frame.width = (max_x - min_x) + 2.0 * margin
+        frame.height = (max_y - min_y) + 2.0 * margin
+        for n in members:
+            n.parent = frame
 
 
 class _ArchitectRunner:
@@ -348,7 +524,7 @@ class _ArchitectRunner:
             return
 
         self._build_and_finalize(gd)
-
+    
     def _build_and_finalize(self, gd):
         """Create the graph on the main thread, then lay it out."""
         if self.gen.clear_existing:
@@ -361,7 +537,7 @@ class _ArchitectRunner:
         else:
             existing_map = {
                 n.name: n for n in self.tree.nodes
-                if n.bl_idname != "Qwen4NodeGraphGenerator"
+                if n.bl_idname not in ("Qwen4NodeGraphGenerator", "NodeFrame")
             }
             _, max_x = _snapshot_existing_nodes(self.tree)
             base_x = 0.0 if max_x is None else max_x + 380.0
@@ -372,6 +548,7 @@ class _ArchitectRunner:
             return
 
         _auto_layout(self.tree, new_nodes, base_x=base_x)
+        _group_into_frames(self.tree, new_nodes)
         self._finalize(f"Built: {nc} nodes, {lc} links")
 
         if self.gen.auto_execute:
