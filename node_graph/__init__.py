@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-Qwen4 Comfy & Node Studio РІР‚вЂќ node_graph package.
+Qwen4 Comfy & Node Studio — node_graph package.
 
 Aggregates all node-graph submodules and exposes register/unregister.
-Registration order: sockets РІвЂ вЂ™ tree РІвЂ вЂ™ nodes РІвЂ вЂ™ executor.
+Registration order: sockets → tree → nodes → executor.
 
-All registration is idempotent РІР‚вЂќ safe to call multiple times.
+All registration is idempotent — safe to call multiple times.
 """
 
 import bpy

@@ -228,12 +228,80 @@ class Qwen4NodeSelectObject(bpy.types.Node):
 # Prompt Combiner node
 # ---------------------------------------------------------------------------
 
+# Built-in style rule presets. Selecting a preset in the node fills the
+# ``style_text`` field with the matching rules; CUSTOM resets it to empty so
+# the user can write their own rules from a blank slate.
+_STYLE_PRESETS = {
+    'GAMEDEV': (
+        "AAA game-ready rules: clean quad topology (avoid N-gons and stray "
+        "tris), proper edge flow for deformation, UV-unwrapped with minimal "
+        "overlap and consistent texel density, real-world scale, pivot at the "
+        "base/center, no floating geometry, polycount optimized for the "
+        "target platform."
+    ),
+    'STYLIZED': (
+        "Stylized / Pixar rules: exaggerated proportions and appealing "
+        "silhouettes, smooth clean surfaces with soft forms, bold simplified "
+        "shapes, gradient-friendly topology, clean edge loops for expressive "
+        "deformation, avoid photorealistic micro-detail."
+    ),
+    'GEONODES': (
+        "Procedural GeoNodes 5.1 rules: build with a reusable Geometry Nodes "
+        "modifier, expose parameters via ng.interface.new_socket, use "
+        "instancing on points for density, keep the group non-destructive and "
+        "reusable, drive distribution with named attributes and random seeds, "
+        "Blender 5.1 API only."
+    ),
+    'HARDSURFACE': (
+        "Hard-surface / ArchViz rules: crisp bevels and clean boolean "
+        "intersections, support loops to hold edges under bevel, consistent "
+        "panel gaps and greeble density, real-world dimensions, modular "
+        "kitbash-friendly parts, N-gon-free surfaces for baking, snap-to-grid "
+        "assembly."
+    ),
+}
+
+
+def _update_style_preset(self, context):
+    """Fill ``style_text`` with the rules of the selected style preset.
+
+    CUSTOM resets the field to empty (blank slate for custom rules); every
+    other preset overwrites it with its rule set.
+    """
+    self.style_text = _STYLE_PRESETS.get(self.style_preset, "")
+
+
 class Qwen4NodePromptCombiner(bpy.types.Node):
     """Combine multiple prompts into one unified request."""
     bl_idname = "Qwen4NodePromptCombiner"
     bl_label = "Prompt Combiner"
     bl_width_default = 280
     bl_icon = 'ADD'
+
+    style_preset: bpy.props.EnumProperty(
+        name="Style Preset",
+        description="Built-in style rules; selecting one fills the Rules field",
+        items=[
+            ('CUSTOM', "Custom", "Write your own style rules"),
+            ('GAMEDEV', "AAA GameDev (Quads + UV)",
+             "Game-ready topology, UVs and polycount rules"),
+            ('STYLIZED', "Stylized / Pixar",
+             "Appealing silhouettes and simplified stylized forms"),
+            ('GEONODES', "Procedural GeoNodes 5.1",
+             "Reusable non-destructive Geometry Nodes rules"),
+            ('HARDSURFACE', "Hard-Surface & ArchViz",
+             "Crisp bevels, booleans and real-world dimensions"),
+        ],
+        default='CUSTOM',
+        update=_update_style_preset,
+    )
+    style_text: bpy.props.StringProperty(
+        name="Style Rules",
+        description="Style rules appended to the main prompt "
+                    "(auto-filled by the preset above)",
+        default="",
+        subtype='NONE',
+    )
 
     @classmethod
     def poll(cls, ntree):
@@ -247,9 +315,16 @@ class Qwen4NodePromptCombiner(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["string"], "Style / Rules")
         self.outputs.new(SOCKET_TYPES["string"], "Combined")
 
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "style_preset", text="Preset")
+        layout.prop(self, "style_text", text="Rules")
+
     def execute(self):
         main_prompt = _get_socket_value(self.inputs.get("Main Prompt")) or ""
         style_rules = _get_socket_value(self.inputs.get("Style / Rules")) or ""
+        # Fall back to the built-in style_text property (filled by the preset).
+        if not style_rules:
+            style_rules = self.style_text or ""
         
         if main_prompt and style_rules:
             combined = f"{main_prompt}\n\nStyle & Rules:\n{style_rules}"

@@ -63,6 +63,9 @@ def register():
     for cls in ui.workspace_manager.CLASSES:
         safe_register_class(cls)
 
+    # 2b. Node Editor Ctrl+Enter shortcut -> qwen4.run_graph (idempotent).
+    ui.workspace_manager.register_keymap()
+
     # 3. Start bridge server with a delay.
     #    bpy.context.scene is NOT available during addon registration
     #    (_RestrictContext), so we defer to a timer that reads the port
@@ -95,6 +98,7 @@ def unregister():
     bridge.basalt_server.shutdown()
 
     # 2. UI
+    ui.workspace_manager.unregister_keymap()
     for cls in reversed(ui.workspace_manager.CLASSES):
         safe_unregister_class(cls)
 

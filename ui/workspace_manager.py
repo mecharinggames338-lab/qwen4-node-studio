@@ -9,11 +9,14 @@ Creates a ComfyUI-style workspace:
 """
 
 import json
+import os
 
 import bpy
 import bpy.app.handlers
 
 from ..bridge import basalt_server
+from ..node_graph.llm_client import CODE_TEXT_DATABLOCK, ERROR_LOG_DATABLOCK
+from ..node_graph.node_architect import _auto_layout
 from ..node_graph.tree import get_or_create_tree
 
 # ---------------------------------------------------------------------------
@@ -620,6 +623,13 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         row.enabled = not is_running
         row.operator("qwen4.run_graph", icon='PLAY', text="Run Graph")
 
+        # Run-to-selected button (only the active node + its ancestors)
+        row = layout.row()
+        row.enabled = not is_running
+        row.operator(
+            "qwen4.run_selected", icon='RESTRICT_SELECT_OFF',
+            text="Run Selected Node")
+
         # Running indicator
         if is_running:
             row = layout.row(align=True)
@@ -646,6 +656,19 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator("qwen4.save_workflow", icon='FILE_TICK', text="Сохранить граф")
         row.operator("qwen4.load_workflow", icon='FILE_REFRESH', text="Загрузить граф")
+
+        # Quick-access utilities (auto-layout, folders, error log)
+        box = layout.box()
+        box.label(text="Утилиты", icon='TOOL_SETTINGS')
+        row = box.row()
+        row.operator("qwen4.auto_layout_graph", icon='NODETREE', text="Выровнять граф")
+        row = box.row(align=True)
+        op = row.operator("qwen4.open_folder", icon='FILEBROWSER', text="Renders")
+        op.folder_type = 'RENDERS'
+        op = row.operator("qwen4.open_folder", icon='FILEBROWSER', text="Exports")
+        op.folder_type = 'EXPORTS'
+        row = box.row()
+        row.operator("qwen4.show_last_error", icon='TEXT', text="Открыть лог / код")
 
         # Tree info
         tree = None
@@ -854,6 +877,107 @@ class Qwen4_OT_stop_basalt_server(bpy.types.Operator):
         return {'CANCELLED'}
 
 
+class Qwen4_OT_auto_layout_graph(bpy.types.Operator):
+    """Auto-arrange all nodes of the current tree (topological layout)."""
+    bl_idname = "qwen4.auto_layout_graph"
+    bl_label = "Выровнять граф"
+    bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
+
+    def execute(self, context):
+        tree = get_or_create_tree(context.scene)
+        if tree is None or len(tree.nodes) == 0:
+            self.report({'WARNING'}, "No nodes to arrange")
+            return {'CANCELLED'}
+
+        _auto_layout(tree, list(tree.nodes), 0, 250, 150)
+        self.report({'INFO'}, f"Auto-arranged {len(tree.nodes)} node(s)")
+        return {'FINISHED'}
+
+
+class Qwen4_OT_open_folder(bpy.types.Operator):
+    """Create (if needed) and open a project sub-folder in the OS file browser."""
+    bl_idname = "qwen4.open_folder"
+    bl_label = "Open Folder"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    folder_type: bpy.props.EnumProperty(
+        name="Folder",
+        items=[
+            ('RENDERS', "Renders", "//renders"),
+            ('EXPORTS', "Exports", "//exports"),
+        ],
+        default='RENDERS',
+    )
+
+    def execute(self, context):
+        subfolder = "renders" if self.folder_type == 'RENDERS' else "exports"
+        base_dir = bpy.path.abspath("//")
+        folder = os.path.join(base_dir, subfolder)
+        os.makedirs(folder, exist_ok=True)
+        try:
+            os.startfile(folder)  # Windows-only; guarded below
+        except (AttributeError, OSError) as exc:
+            self.report(
+                {'WARNING'},
+                f"Created '{folder}' but could not open it: {exc}")
+            return {'FINISHED'}
+        self.report({'INFO'}, f"Opened folder: {folder}")
+        return {'FINISHED'}
+
+
+class Qwen4_OT_show_last_error(bpy.types.Operator):
+    """Show the last error log (or the LLM code transfer) in a Text Editor."""
+    bl_idname = "qwen4.show_last_error"
+    bl_label = "Открыть лог / код"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    def execute(self, context):
+        # Prefer the error log; fall back to the LLM code transfer datablock.
+        text = bpy.data.texts.get(ERROR_LOG_DATABLOCK)
+        if text is None:
+            text = bpy.data.texts.get(CODE_TEXT_DATABLOCK)
+        if text is None:
+            self.report({'WARNING'}, "No error log or code block found")
+            return {'CANCELLED'}
+
+        # Reuse an existing Text Editor area, otherwise switch one over.
+        area = next(
+            (a for a in context.window.screen.areas if a.type == 'TEXT_EDITOR'),
+            None,
+        )
+        if area is None:
+            area = context.window.screen.areas[0]
+            area.type = 'TEXT_EDITOR'
+
+        area.spaces.active.text = text
+        area.tag_redraw()
+        return {'FINISHED'}
+
+
+def register_keymap():
+    """Register the Node Editor Ctrl+Enter shortcut for qwen4.run_graph."""
+    km = bpy.app.driver_namespace.get("_qwen4_node_editor_keymap")
+    if km is None:
+        km = bpy.context.window_manager.keyconfigs.addon.keymaps.new(
+            name='Node Editor', space_type='NODE_EDITOR', region_type='WINDOW')
+        bpy.app.driver_namespace["_qwen4_node_editor_keymap"] = km
+    item = km.keymap_items.new(
+        'qwen4.run_graph', type='RET', value='PRESS', ctrl=True)
+    item.active = True
+    return km
+
+
+def unregister_keymap():
+    """Remove the Node Editor Ctrl+Enter shortcut."""
+    km = bpy.app.driver_namespace.get("_qwen4_node_editor_keymap")
+    if km is None:
+        return
+    for item in list(km.keymap_items):
+        if item.idname == 'qwen4.run_graph':
+            km.keymap_items.remove(item)
+    bpy.app.driver_namespace.pop("_qwen4_node_editor_keymap", None)
+
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -867,4 +991,7 @@ CLASSES = (
     Qwen4_OT_load_workflow,
     Qwen4_OT_start_basalt_server,
     Qwen4_OT_stop_basalt_server,
+    Qwen4_OT_auto_layout_graph,
+    Qwen4_OT_open_folder,
+    Qwen4_OT_show_last_error,
 )

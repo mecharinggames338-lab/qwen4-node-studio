@@ -129,6 +129,66 @@ def _topological_sort_dfs(tree):
     return order
 
 
+def _topological_sort_subset(tree, nodes):
+    """DFS topological sort restricted to *nodes* (intra-subset deps only).
+
+    Same algorithm as :func:`_topological_sort_dfs` but only considers links
+    whose both ends belong to *nodes*, so a sub-graph can be executed without
+    dragging in the rest of the tree.
+    """
+    node_set = set(nodes)
+    deps = {}
+    for node in nodes:
+        deps[node] = set()
+        for inp in node.inputs:
+            for link in inp.links:
+                if link.from_node in node_set:
+                    deps[node].add(link.from_node)
+    visited = set()
+    temp_mark = set()
+    order = []
+
+    def dfs(node):
+        if node in temp_mark:
+            raise RuntimeError(f"Cycle detected at node: {node.name}")
+        if node in visited:
+            return
+        temp_mark.add(node)
+        for dep in deps.get(node, set()):
+            dfs(dep)
+        temp_mark.discard(node)
+        visited.add(node)
+        order.append(node)
+
+    for node in nodes:
+        if node not in visited:
+            dfs(node)
+
+    return order
+
+
+def _collect_subgraph_nodes(node):
+    """Return *node* plus every ancestor reachable through input links.
+
+    Used by "Run Selected Node": the selected node together with the whole
+    sub-graph feeding into it (transitively via ``link.from_node``).
+    """
+    result = []
+    seen = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        result.append(current)
+        for inp in current.inputs:
+            for link in inp.links:
+                if link.from_node not in seen:
+                    stack.append(link.from_node)
+    return result
+
+
 def execute_tree(tree, context=None):
     """Execute all nodes in the tree in topological order.
 
@@ -237,9 +297,12 @@ class GraphRunner:
     drives that generator, waiting on each task in a background thread.
     """
 
-    def __init__(self, tree, scene):
+    def __init__(self, tree, scene, nodes=None):
         self.tree = tree
         self.scene = scene
+        # Optional subset of nodes to execute (e.g. "Run Selected Node" and
+        # its ancestors). When None the whole tree is executed.
+        self.nodes_subset = nodes
         self.order = []
         self.index = 0
         self.gen = None            # current node generator (or None)
@@ -255,17 +318,27 @@ class GraphRunner:
         """Validate, snapshot state and kick off the timer loop.
 
         Returns True if execution started, False on a cycle / invalid graph.
+        When ``nodes_subset`` is set only those nodes (and their intra-subset
+        dependencies) are executed — used by "Run Selected Node".
         """
+        target_nodes = (
+            self.nodes_subset if self.nodes_subset is not None
+            else list(self.tree.nodes)
+        )
         self.original_colors = {}
-        for node in self.tree.nodes:
+        for node in target_nodes:
             self.original_colors[node] = (
                 tuple(node.color), node.use_custom_color)
             _set_node_status(node, NodeStatus.IDLE)
 
         try:
-            self.order = _topological_sort_dfs(self.tree)
+            if self.nodes_subset is not None:
+                self.order = _topological_sort_subset(
+                    self.tree, self.nodes_subset)
+            else:
+                self.order = _topological_sort_dfs(self.tree)
         except RuntimeError as exc:
-            for node in self.tree.nodes:
+            for node in target_nodes:
                 _set_node_status(node, NodeStatus.ERROR)
             self._set_status(f"ERROR: Cycle detected: {exc}", print_log=True)
             return False
@@ -277,9 +350,15 @@ class GraphRunner:
         self.waiting_task = None
         self.is_running = True
         self._set_scene_running(True)
+        if self.nodes_subset is not None:
+            scope = f"subgraph ({len(self.order)} nodes)"
+        else:
+            scope = (
+                f"{len(self.tree.nodes)} nodes, "
+                f"{len(self.tree.links)} links"
+            )
         self._set_status(
-            f"Executing tree '{self.tree.name}' "
-            f"({len(self.tree.nodes)} nodes, {len(self.tree.links)} links)",
+            f"Executing tree '{self.tree.name}' ({scope})",
             print_log=True,
         )
         self._tag_redraw()
@@ -479,6 +558,59 @@ class Qwen4_OT_run_graph(bpy.types.Operator):
         return {'FINISHED'}
 
 
+class Qwen4_OT_run_selected(bpy.types.Operator):
+    """Execute the active node and all its ancestors (non-blocking).
+
+    Mirrors ComfyUI's "run to selected node": only the selected node and the
+    sub-graph feeding into it (via input links) are executed, leaving the rest
+    of the tree untouched.
+    """
+    bl_idname = "qwen4.run_selected"
+    bl_label = "Run Selected Node"
+    bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
+
+    @classmethod
+    def poll(cls, context):
+        tree = _get_tree_from_context(context)
+        if tree is None or tree.nodes.active is None:
+            return False
+        scene = getattr(context, "scene", None)
+        props = (
+            getattr(scene, "qwen4_props", None) if scene is not None else None)
+        return not (props is not None and props.is_running)
+
+    def execute(self, context):
+        tree = _get_tree_from_context(context)
+        if tree is None:
+            self.report({'ERROR'}, "No Qwen4NodeTree found")
+            return {'CANCELLED'}
+
+        active = tree.nodes.active
+        if active is None:
+            self.report({'WARNING'}, "No active node selected")
+            return {'CANCELLED'}
+
+        scene = getattr(context, "scene", None)
+        props = (
+            getattr(scene, "qwen4_props", None) if scene is not None else None)
+        if props is not None and props.is_running:
+            self.report({'WARNING'}, "Graph is already running")
+            return {'CANCELLED'}
+
+        subgraph = _collect_subgraph_nodes(active)
+        runner = GraphRunner(tree, scene, nodes=subgraph)
+        if not runner.start():
+            self.report({'ERROR'}, "Cycle detected in node subgraph")
+            return {'CANCELLED'}
+
+        self.report(
+            {'INFO'},
+            f"Running subgraph of {len(subgraph)} node(s) "
+            f"up to '{active.name}'",
+        )
+        return {'FINISHED'}
+
+
 def _get_tree_from_context(context):
     """Try to find the Qwen4NodeTree from the current context.
 
@@ -531,4 +663,5 @@ def _get_tree_from_context(context):
 
 CLASSES = (
     Qwen4_OT_run_graph,
+    Qwen4_OT_run_selected,
 )
