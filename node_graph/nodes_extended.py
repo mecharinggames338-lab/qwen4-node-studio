@@ -39,6 +39,7 @@ from .llm_client import (
     generate_code,
     last_error_line,
     request_llm,
+    resolve_llm_endpoint,
     run_async_generator_sync,
     store_code_for_transfer,
     write_error_log,
@@ -166,9 +167,10 @@ def _llm_builder_async_run(node, system_prompt, prompt, context_data, target):
         user_content += f"\n\nTarget Object: {target.name}"
 
     # Snapshot bpy-derived values into plain locals so the background thread
-    # never touches bpy (the bpy API is not thread-safe).
-    api_url = node.api_url
-    model_name = node.model_name
+    # never touches bpy (the bpy API is not thread-safe). The endpoint is
+    # resolved on the main thread: node override -> scene qwen4_props ->
+    # module default (single global 127.0.0.1:8080 address).
+    api_url, model_name = resolve_llm_endpoint(node)
 
     task = AsyncLLMTask(
         lambda: generate_code(system_prompt, user_content, api_url, model_name)
@@ -593,7 +595,9 @@ class Qwen4NodeMeshPolish(bpy.types.Node):
 
     def execute(self):
         target = _get_socket_value(self.inputs.get("Target"))
-        
+        if target is None:
+            target = bpy.context.active_object
+
         if target is None or target.type != 'MESH':
             _set_output(self, "Target", None)
             return
@@ -675,10 +679,12 @@ class Qwen4NodeBatchExport(bpy.types.Node):
 
     def execute(self):
         target = _get_socket_value(self.inputs.get("Target"))
-        
+        if target is None:
+            target = bpy.context.active_object
+
         if target is None:
             return
-        
+
         try:
             # Resolve export directory
             export_path = bpy.path.abspath(self.export_dir)
@@ -1095,8 +1101,7 @@ class Qwen4NodeVariantLoop(bpy.types.Node):
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         context_data = _get_socket_value(self.inputs.get("Context")) or ""
 
-        api_url = self.api_url
-        model_name = self.model_name
+        api_url, model_name = resolve_llm_endpoint(self)
         last_obj = None
 
         for i in range(self.variant_count):
@@ -1257,8 +1262,7 @@ class Qwen4NodeAnimator(bpy.types.Node):
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         target = _get_socket_value(self.inputs.get("Target"))
 
-        api_url = self.api_url
-        model_name = self.model_name
+        api_url, model_name = resolve_llm_endpoint(self)
 
         # Build animation-specific user content
         user_content = f"Create animation: {prompt}" if prompt else "Create a default animation."
@@ -1396,7 +1400,7 @@ class Qwen4NodeIterativeRefiner(bpy.types.Node):
             target = bpy.context.active_object
         return target
 
-    def _analyze(self, image_b64, prompt, target_name):
+    def _analyze(self, image_b64, prompt, target_name, api_url, model_name):
         """Ask Vision to inspect the collage. Returns (passed, code, raw)."""
         user_content = [
             {"type": "text", "text": (
@@ -1410,7 +1414,7 @@ class Qwen4NodeIterativeRefiner(bpy.types.Node):
         raw, _finish = request_llm(
             [{"role": "system", "content": _REFINER_SYSTEM_PROMPT},
              {"role": "user", "content": user_content}],
-            self.api_url, self.model_name,
+            api_url, model_name,
         )
         if raw.strip().upper().startswith("PASS"):
             return True, "", raw
@@ -1439,6 +1443,9 @@ class Qwen4NodeIterativeRefiner(bpy.types.Node):
     def async_run(self):
         """Generator: capture → analyze → fix, repeating until PASS or max."""
         self.last_error = ""
+        # Resolve the endpoint on the main thread (bpy access is not safe
+        # inside the background AsyncLLMTask callable).
+        api_url, model_name = resolve_llm_endpoint(self)
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         target = self._resolve_target()
 
@@ -1465,8 +1472,9 @@ class Qwen4NodeIterativeRefiner(bpy.types.Node):
 
             # Network call runs off the main thread; bpy work stays on main.
             task = AsyncLLMTask(
-                lambda img=image_b64, p=prompt, name=target_name:
-                    self._analyze(img, p, name)
+                lambda img=image_b64, p=prompt, name=target_name,
+                       url=api_url, mdl=model_name:
+                    self._analyze(img, p, name, url, mdl)
             )
             completed = yield task
 
@@ -2478,8 +2486,7 @@ class Qwen4NodeBatchQueue(bpy.types.Node):
             self.last_error = "Text block is empty"
             return
 
-        api_url = self.api_url
-        model_name = self.model_name
+        api_url, model_name = resolve_llm_endpoint(self)
         total = len(lines)
 
         for index, line in enumerate(lines):

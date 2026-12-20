@@ -18,6 +18,7 @@ from .llm_client import (
     generate_code,
     last_error_line,
     resolve_code_reference,
+    resolve_llm_endpoint,
     run_async_generator_sync,
     store_code_for_transfer,
     write_error_log,
@@ -259,6 +260,9 @@ class Qwen4NodeExecCode(bpy.types.Node):
         code = resolve_code_reference(code)
         self.last_error = ""
         self.attempts_used = 0
+        # Resolve the endpoint on the main thread for LLM self-correction
+        # (node override -> scene qwen4_props -> global default).
+        api_url, model_name = resolve_llm_endpoint(self)
 
         print(f"[Qwen4 ExecCode] Received code: {len(code) if code else 0} characters")
         print(f"[Qwen4 ExecCode] Full code:\n{code}")
@@ -299,8 +303,9 @@ class Qwen4NodeExecCode(bpy.types.Node):
                 # Default-arg binding captures the current loop values safely.
                 task = AsyncLLMTask(
                     lambda fix_content=_build_fix_content(  # noqa: B008
-                        current_code, error_msg):
-                        generate_code(_FIX_SYSTEM_PROMPT, fix_content)
+                        current_code, error_msg), url=api_url, mdl=model_name:
+                        generate_code(_FIX_SYSTEM_PROMPT, fix_content,
+                                      url, mdl)
                 )
                 completed = yield task
                 if completed.error is not None:

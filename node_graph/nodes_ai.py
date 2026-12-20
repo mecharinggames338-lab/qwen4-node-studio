@@ -22,6 +22,7 @@ from mathutils import Vector
 from .llm_client import (
     AsyncLLMTask,
     generate_code,
+    resolve_llm_endpoint,
     run_async_generator_sync,
     store_code_for_transfer,
 )
@@ -702,8 +703,12 @@ class Qwen4NodeLLM(bpy.types.Node):
 
         print(f"[Qwen4 LLM] Input prompt: {prompt[:100] if prompt else 'None'}...")
         print(f"[Qwen4 LLM] Mode: {self.mode}, Temperature: {self.temperature}")
-        print(f"[Qwen4 LLM] API URL: {self.api_url}")
-        print(f"[Qwen4 LLM] Model: {self.model_name}")
+        # Resolve the endpoint on the main thread: a per-node override wins,
+        # otherwise the scene qwen4_props settings, otherwise the single
+        # global default (http://127.0.0.1:8080/v1/chat/completions).
+        api_url, model_name = resolve_llm_endpoint(self)
+        print(f"[Qwen4 LLM] API URL: {api_url}")
+        print(f"[Qwen4 LLM] Model: {model_name}")
 
         system_prompt = _SYSTEM_PROMPTS.get(self.mode, _SYSTEM_PROMPTS["MESH"])
 
@@ -723,8 +728,6 @@ class Qwen4NodeLLM(bpy.types.Node):
 
         # Snapshot bpy-derived values into plain locals so the background
         # thread never touches bpy (the bpy API is not thread-safe).
-        api_url = self.api_url
-        model_name = self.model_name
         temperature = self.temperature
 
         task = AsyncLLMTask(

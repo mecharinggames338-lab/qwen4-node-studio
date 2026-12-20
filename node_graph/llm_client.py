@@ -31,6 +31,56 @@ DEFAULT_TIMEOUT = 300
 
 
 # ---------------------------------------------------------------------------
+# Endpoint resolution (single global API address)
+# ---------------------------------------------------------------------------
+
+def resolve_llm_endpoint(node=None):
+    """Resolve the ``(api_url, model_name)`` pair for *node*.
+
+    Priority (highest first):
+
+    1. **Per-node override** — the node's own ``api_url`` / ``model_name``
+       differs from the module default (the user edited it in the node UI).
+    2. **Scene settings** — ``bpy.context.scene.qwen4_props.llm_url`` /
+       ``llm_model`` (the global Qwen4 panel in the 3D Viewport / N-panel).
+    3. **Module defaults** — ``DEFAULT_API_URL`` / ``DEFAULT_MODEL``
+       (``http://127.0.0.1:8080/v1/chat/completions`` / ``"qwen4"``).
+
+    Returns a tuple of plain strings. Must be called on the main thread
+    (it reads ``bpy`` data); snapshot the result before handing it to an
+    :class:`AsyncLLMTask` background callable.
+    """
+    api_url = DEFAULT_API_URL
+    model_name = DEFAULT_MODEL
+
+    scene_url = ""
+    scene_model = ""
+    try:
+        props = bpy.context.scene.qwen4_props
+        scene_url = props.llm_url or ""
+        scene_model = props.llm_model or ""
+    except (AttributeError, TypeError):
+        pass
+
+    node_url = getattr(node, "api_url", "") or ""
+    node_model = getattr(node, "model_name", "") or ""
+
+    # A node value counts as an explicit override only when it differs from
+    # the module default (i.e. the user actually changed it in the UI).
+    if node_url and node_url != DEFAULT_API_URL:
+        api_url = node_url
+    elif scene_url:
+        api_url = scene_url
+
+    if node_model and node_model != DEFAULT_MODEL:
+        model_name = node_model
+    elif scene_model:
+        model_name = scene_model
+
+    return api_url, model_name
+
+
+# ---------------------------------------------------------------------------
 # Async LLM task (background-thread wrapper)
 # ---------------------------------------------------------------------------
 

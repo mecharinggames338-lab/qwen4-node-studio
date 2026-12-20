@@ -23,6 +23,7 @@ from .llm_client import (
     AsyncLLMTask,
     generate_code,
     resolve_code_reference,
+    resolve_llm_endpoint,
     run_async_generator_sync,
     store_code_for_transfer,
 )
@@ -366,8 +367,7 @@ class Qwen4NodeChatRefiner(bpy.types.Node):
             f"Instruction: {followup}\n\n"
             f"Current script:\n```python\n{code}\n```"
         )
-        api_url = self.api_url
-        model_name = self.model_name
+        api_url, model_name = resolve_llm_endpoint(self)
         task = AsyncLLMTask(
             lambda: generate_code(
                 _REFINER_SYSTEM_PROMPT, user_content, api_url, model_name)
