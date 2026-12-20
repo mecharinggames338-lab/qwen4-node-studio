@@ -6,7 +6,7 @@
 
 [![Blender](https://img.shields.io/badge/Blender-5.1%2B-F5792A?style=flat-square)](https://www.blender.org/)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square)](https://www.python.org/)
-[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](LICENSE)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=flat-square)](https://www.gnu.org/licenses/gpl-3.0.html)
 [![Author](https://img.shields.io/badge/Author-mecharing-E4405F?style=flat-square)](https://github.com/mecharing)
 
 A **native, ComfyUI-style visual node graph &amp; multimodal AI production suite** that runs entirely inside **Blender 5.1** — no external ComfyUI server, no separate Python environment, no VRAM-wasting middleman.
