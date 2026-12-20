@@ -22,6 +22,7 @@ from . import (
     nodes_ai,
     nodes_builders,
     nodes_extended,
+    nodes_v3,
     sockets,
     tree,
 )
@@ -59,6 +60,9 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Multi-View 4x Vision", icon='VIEW3D').type = "Qwen4NodeMultiViewVision"
     row = box.row()
     row.operator("node.add_node", text="Image Preview", icon='IMAGE').type = "Qwen4NodeImagePreview"
+    row = box.row()
+    row.operator("node.add_node", text="PBR Texture Folder Loader", icon='IMAGE_DATA').type = "Qwen4NodePBRFolderLoader"
+    row.operator("node.add_node", text="Chat Prompt Refiner", icon='CONSOLE').type = "Qwen4NodeChatRefiner"
     
     # Submenu 2: AI Generators
     box = layout.box()
@@ -77,6 +81,7 @@ def _add_qwen4_nodes_to_menu(self, context):
     row = box.row()
     row.operator("node.add_node", text="AI Animation & Keyframes", icon='ANIM').type = "Qwen4NodeAnimator"
     row.operator("node.add_node", text="Graph Generator (AI)", icon='NODETREE').type = "Qwen4NodeGraphGenerator"
+    row.operator("node.add_node", text="Terrain & Biome Builder", icon='RNDCURVE').type = "Qwen4NodeTerrainBuilder"
     
     # Submenu 3: Mesh & Pipeline
     box = layout.box()
@@ -99,6 +104,10 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Particle & VFX Emitter", icon='PHYSICS').type = "Qwen4NodeVFXParticles"
     row.operator("node.add_node", text="Surface Scatter (GN)", icon='GROUP').type = "Qwen4NodeSurfaceScatter"
     row.operator("node.add_node", text="Animation Video Render", icon='RENDER_ANIMATION').type = "Qwen4NodeVideoRender"
+    row = box.row()
+    row.operator("node.add_node", text="Boolean & Kitbash", icon='MOD_BOOLEAN').type = "Qwen4NodeBooleanKitbash"
+    row.operator("node.add_node", text="Array & Radial Cloner", icon='MOD_ARRAY').type = "Qwen4NodeClonerArray"
+    row.operator("node.add_node", text="Multi-Cam Timeline Switcher", icon='CAMERA_DATA').type = "Qwen4NodeCameraSwitcher"
 
 
 def register():
@@ -124,15 +133,19 @@ def register():
     for cls in nodes_extended.CLASSES:
         safe_register_class(cls)
 
-    # 6. Node Architect (AI Graph Generator)
+    # 6. v3.0 Production & Kitbash Suite nodes
+    for cls in nodes_v3.CLASSES:
+        safe_register_class(cls)
+
+    # 7. Node Architect (AI Graph Generator)
     for cls in node_architect.CLASSES:
         safe_register_class(cls)
 
-    # 7. Executor
+    # 8. Executor
     for cls in executor.CLASSES:
         safe_register_class(cls)
     
-    # 8. Add nodes to NODE_MT_add menu
+    # 9. Add nodes to NODE_MT_add menu
     bpy.types.NODE_MT_add.append(_add_qwen4_nodes_to_menu)
 
 
@@ -149,23 +162,27 @@ def unregister():
     for cls in reversed(node_architect.CLASSES):
         safe_unregister_class(cls)
 
-    # 3. Extended nodes
+    # 3. v3.0 Production & Kitbash Suite nodes
+    for cls in reversed(nodes_v3.CLASSES):
+        safe_unregister_class(cls)
+
+    # 4. Extended nodes
     for cls in reversed(nodes_extended.CLASSES):
         safe_unregister_class(cls)
 
-    # 4. Builder nodes
+    # 5. Builder nodes
     for cls in reversed(nodes_builders.CLASSES):
         safe_unregister_class(cls)
 
-    # 5. AI nodes
+    # 6. AI nodes
     for cls in reversed(nodes_ai.CLASSES):
         safe_unregister_class(cls)
 
-    # 6. Tree type + scene props
+    # 7. Tree type + scene props
     safe_del_scene_property("qwen4_props")
     for cls in reversed(tree.CLASSES):
         safe_unregister_class(cls)
 
-    # 7. Sockets
+    # 8. Sockets
     for cls in reversed(sockets.CLASSES):
         safe_unregister_class(cls)

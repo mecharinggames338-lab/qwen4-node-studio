@@ -149,6 +149,58 @@ class Qwen4_OT_create_template_graph(bpy.types.Operator):
 # Operator: Create Graph Preset
 # ---------------------------------------------------------------------------
 
+
+def _build_kitbash_pbr_preset(tree):
+    """SelectObject(Base) + SelectObject(Cutter) -> Boolean -> PBRLoader -> GameDevPrep"""
+    base = tree.nodes.new(type='Qwen4NodeSelectObject')
+    base.location = (-800, 100)
+
+    cutter = tree.nodes.new(type='Qwen4NodeSelectObject')
+    cutter.location = (-800, -150)
+
+    boolean = tree.nodes.new(type='Qwen4NodeBooleanKitbash')
+    boolean.location = (-450, 0)
+
+    pbr = tree.nodes.new(type='Qwen4NodePBRFolderLoader')
+    pbr.location = (-100, 0)
+
+    gamedev = tree.nodes.new(type='Qwen4NodeGameDevPrep')
+    gamedev.location = (250, 0)
+
+    tree.links.new(base.outputs["Object"], boolean.inputs["Base"])
+    tree.links.new(cutter.outputs["Object"], boolean.inputs["Cutter"])
+    tree.links.new(boolean.outputs["Base"], pbr.inputs["Target"])
+    tree.links.new(pbr.outputs["Target"], gamedev.inputs["Object"])
+
+
+def _build_terrain_cinema_preset(tree):
+    """Prompt -> TerrainBuilder -> ExecCode -> CameraSwitcher -> VideoRender -> ImagePreview"""
+    prompt = tree.nodes.new(type='Qwen4NodePrompt')
+    prompt.location = (-1000, 0)
+    prompt.prompt_text = "Create a procedural terrain with grass, rock and snow biomes"
+
+    terrain = tree.nodes.new(type='Qwen4NodeTerrainBuilder')
+    terrain.location = (-650, 0)
+
+    exec_node = tree.nodes.new(type='Qwen4NodeExecCode')
+    exec_node.location = (-300, 0)
+
+    cams = tree.nodes.new(type='Qwen4NodeCameraSwitcher')
+    cams.location = (50, 0)
+
+    video = tree.nodes.new(type='Qwen4NodeVideoRender')
+    video.location = (400, 0)
+
+    preview = tree.nodes.new(type='Qwen4NodeImagePreview')
+    preview.location = (750, 0)
+
+    tree.links.new(prompt.outputs["Prompt"], terrain.inputs["Prompt"])
+    tree.links.new(terrain.outputs["Code"], exec_node.inputs["Code"])
+    tree.links.new(exec_node.outputs["Result"], cams.inputs["Target"])
+    tree.links.new(cams.outputs["Target"], video.inputs["Target"])
+    tree.links.new(video.outputs["PreviewImage"], preview.inputs["Image"])
+
+
 class Qwen4_OT_create_graph_preset(bpy.types.Operator):
     """Create a complex graph preset."""
     bl_idname = "qwen4.create_graph_preset"
@@ -167,6 +219,8 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
             ('SHADER_ONLY', "Только шейдер", "Shader generation without vision feedback"),
             ('FULL_PIPELINE', "Полный конвейер с контролем", "Full pipeline with visual feedback loop"),
             ('QUICK_MESH', "Быстрый меш", "Quick mesh generation without context"),
+            ('KITBASH_PBR', "Kitbash + PBR", "Boolean kitbash then auto PBR material from a texture folder"),
+            ('TERRAIN_CINEMA', "Ландшафт + мульти-кам", "Procedural terrain, render animation and multi-camera cuts"),
         ],
         default='MESH_GEN',
     )
@@ -192,6 +246,10 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
             self._create_full_pipeline_preset(tree)
         elif self.preset_type == 'QUICK_MESH':
             self._create_quick_mesh_preset(tree)
+        elif self.preset_type == 'KITBASH_PBR':
+            self._create_kitbash_pbr_preset(tree)
+        elif self.preset_type == 'TERRAIN_CINEMA':
+            self._create_terrain_cinema_preset(tree)
 
         self.report({'INFO'}, f"Preset '{self.preset_type}' created")
         return {'FINISHED'}
@@ -367,6 +425,14 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
 
         tree.links.new(prompt.outputs["Prompt"], llm.inputs["Prompt"])
         tree.links.new(llm.outputs["Code"], exec_node.inputs["Code"])
+
+    def _create_kitbash_pbr_preset(self, tree):
+        """SelectObject(Base) + SelectObject(Cutter) -> Boolean -> PBRLoader -> GameDevPrep"""
+        _build_kitbash_pbr_preset(tree)
+
+    def _create_terrain_cinema_preset(self, tree):
+        """Prompt -> TerrainBuilder -> ExecCode -> CameraSwitcher -> VideoRender -> ImagePreview"""
+        _build_terrain_cinema_preset(tree)
 
 # ---------------------------------------------------------------------------
 # Workflow save / load helpers (JSON, ComfyUI-style)
