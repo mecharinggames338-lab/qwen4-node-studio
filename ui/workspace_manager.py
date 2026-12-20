@@ -221,6 +221,7 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
             ('QUICK_MESH', "Быстрый меш", "Quick mesh generation without context"),
             ('KITBASH_PBR', "Kitbash + PBR", "Boolean kitbash then auto PBR material from a texture folder"),
             ('TERRAIN_CINEMA', "Ландшафт + мульти-кам", "Procedural terrain, render animation and multi-camera cuts"),
+            ('SCIFI_GREEBLE', "Sci-Fi Greeble-конвейер", "LLM mesh -> mirror weld -> sci-fi greeble panels -> GameDev prep"),
         ],
         default='MESH_GEN',
     )
@@ -250,6 +251,8 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
             self._create_kitbash_pbr_preset(tree)
         elif self.preset_type == 'TERRAIN_CINEMA':
             self._create_terrain_cinema_preset(tree)
+        elif self.preset_type == 'SCIFI_GREEBLE':
+            self._create_scifi_greeble_preset(tree)
 
         self.report({'INFO'}, f"Preset '{self.preset_type}' created")
         return {'FINISHED'}
@@ -433,6 +436,29 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
     def _create_terrain_cinema_preset(self, tree):
         """Prompt -> TerrainBuilder -> ExecCode -> CameraSwitcher -> VideoRender -> ImagePreview"""
         _build_terrain_cinema_preset(tree)
+
+    def _create_scifi_greeble_preset(self, tree):
+        """Prompt -> LLM -> SymmetryMirror -> GreebleDetailer -> GameDevPrep"""
+        prompt = tree.nodes.new(type='Qwen4NodePrompt')
+        prompt.location = (-1000, 0)
+        prompt.prompt_text = "Create a sci-fi hard-surface panel mesh"
+
+        llm = tree.nodes.new(type='Qwen4NodeLLM')
+        llm.location = (-600, 0)
+
+        mirror = tree.nodes.new(type='Qwen4NodeSymmetryMirror')
+        mirror.location = (-200, 0)
+
+        greeble = tree.nodes.new(type='Qwen4NodeGreebleDetailer')
+        greeble.location = (200, 0)
+
+        gamedev = tree.nodes.new(type='Qwen4NodeGameDevPrep')
+        gamedev.location = (600, 0)
+
+        tree.links.new(prompt.outputs["Prompt"], llm.inputs["Prompt"])
+        tree.links.new(llm.outputs["Code"], mirror.inputs["Target"])
+        tree.links.new(mirror.outputs["Target"], greeble.inputs["Target"])
+        tree.links.new(greeble.outputs["Target"], gamedev.inputs["Object"])
 
 # ---------------------------------------------------------------------------
 # Workflow save / load helpers (JSON, ComfyUI-style)

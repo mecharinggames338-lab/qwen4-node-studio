@@ -9,7 +9,7 @@ import urllib.request
 import bpy
 
 _NODE_CATALOGUE = """\
-NODE TYPES (34):
+NODE TYPES (40):
 1. Qwen4NodePrompt - Out:[0]"Prompt"(str) Props:prompt_text(str)
 2. Qwen4NodeSceneContext - Out:[0]"Context"(str) Props:include_selected(bool)
 3. Qwen4NodeViewportVision - Out:[0]"Image"(str) Props:resolution_pct(int)
@@ -44,6 +44,12 @@ NODE TYPES (34):
 32. Qwen4NodeBooleanKitbash - In:[0]"Base"(obj),[1]"Cutter"(obj) Out:[0]"Base"(obj) Props:operation(enum:DIFFERENCE,UNION,INTERSECT),apply_bool(bool,default=True). Adds a BOOLEAN modifier to Base using Cutter; when apply_bool, bakes the modifier and hides the cutter.
 33. Qwen4NodeClonerArray - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:clone_mode(enum:LINEAR,RADIAL),count(int,min=2,max=64,default=6),offset_or_radius(float,default=2). Creates a linear row or radial circle of linked copies of the target.
 34. Qwen4NodeCameraSwitcher - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:cam_count(int,min=2,max=4,default=3),switch_interval(int,min=10,max=120,default=30). Creates cam_count cameras around the target (wide/close/low/side) with TRACK_TO and binds them to timeline markers every switch_interval frames for automatic camera cuts on render.
+35. Qwen4NodeCurveArchitect - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:api_url(str),model_name(str). Non-blocking: LLM generates curve splines and pipes (bpy.data.curves.new(type='CURVE'), BEZIER splines, bevel_depth/bevel_resolution) routed around the Target object.
+36. Qwen4NodeGreebleDetailer - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:subdiv_level(int,min=1,max=3,default=2),extrude_height(float,min=0.005,max=0.5,default=0.03),seed(int,default=7). Builds a Geometry Nodes modifier that subdivides faces, randomly selects polygons (Boolean Random Value) and extrudes them in two levels for layered sci-fi panel/vent greeble.
+37. Qwen4NodeSymmetryMirror - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:axis(enum:X,Y,Z,default=X),bisect_cut(bool,default=True),apply_mod(bool,default=True). Adds a MIRROR modifier (use_clip); bisect_cut cuts the geometry on the mirror axis so half-meshes join cleanly; apply_mod bakes the modifier and recalculates normals.
+38. Qwen4NodeVoxelRemesh - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:voxel_size(float,min=0.005,max=0.5,default=0.02),smooth_iterations(int,min=0,max=20,default=4). Runs a voxel remesh at the given size, then (when smooth_iterations > 0) applies a SMOOTH modifier and enables smooth shading.
+39. Qwen4NodeMultiMatBaker - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:bake_dir(str,DIR_PATH),resolution(enum:1024,2048,4096,default=2048). Creates an AtlasUV layer (smart-projected + island-scaled), bakes the combined DIFFUSE colour map of all materials into one PNG atlas with Cycles (GPU) under bake_dir.
+40. Qwen4NodeSceneOrganizer - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:collection_name(str,default="Qwen4_Asset_Group"),create_parent_empty(bool,default=True). Moves the target and any UCX_<name> collision mesh into a dedicated collection and optionally parents them to an Empty at the asset base so the prefab transforms as one unit.
 """
 
 _SYSTEM_PROMPT = (
@@ -51,7 +57,7 @@ _SYSTEM_PROMPT = (
     "Design a node graph using ONLY the node types listed below. "
     "\n\n" + _NODE_CATALOGUE + "\n\n"
     "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
-    "Rules: unique int ids from 0, type=one of 34 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
+    "Rules: unique int ids from 0, type=one of 40 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
     "Use Qwen4NodeReferenceImage to feed a reference image into Qwen4NodeLLM or Qwen4NodeGeoNodes; use Qwen4NodeAutoLOD and Qwen4NodeTextureBaker in the mesh pipeline. "
     "Use Qwen4NodeMultiViewVision to capture 4 angles of an object for vision analysis; use Qwen4NodeVariantLoop to generate batch object variants; use Qwen4NodeAnimator for keyframe animation generation. "
     "Use Qwen4NodeImagePreview to visually inspect a Base64 image inside the graph; use Qwen4NodeIterativeRefiner to run a vision-guided 360-degree refine loop on a target object. "
@@ -59,6 +65,7 @@ _SYSTEM_PROMPT = (
     "Use Qwen4NodeVFXParticles to emit sparks/steam/snow; use Qwen4NodeSurfaceScatter to instance objects over a surface with Geometry Nodes; use Qwen4NodeVideoRender to render an MP4 animation and preview a frame. "
     "Use Qwen4NodePBRFolderLoader to auto-build a PBR material from a texture folder; use Qwen4NodeChatRefiner for surgical point-edits of existing code; use Qwen4NodeTerrainBuilder for procedural terrain + biome shaders. "
     "Use Qwen4NodeBooleanKitbash to cut/union/intersect objects; use Qwen4NodeClonerArray for linear/radial object arrays; use Qwen4NodeCameraSwitcher to set up multi-camera timeline cuts. "
+    "Use Qwen4NodeCurveArchitect for LLM-generated curve splines and pipes; use Qwen4NodeGreebleDetailer for Geometry Nodes sci-fi panel greeble; use Qwen4NodeSymmetryMirror for mirror/bisect welding; use Qwen4NodeVoxelRemesh for voxel remesh + smoothing; use Qwen4NodeMultiMatBaker to bake all materials into one atlas; use Qwen4NodeSceneOrganizer to group a prefab into a collection. "
     "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
 )
 
@@ -114,9 +121,9 @@ class Qwen4NodeGraphGenerator(bpy.types.Node):
     bl_width_default = 340
     bl_icon = 'URL'
 
-    graph_prompt: bpy.props.StringProperty(name="Описание графа", default="", subtype='NONE')
-    clear_existing: bpy.props.BoolProperty(name="Очистить старые ноды", default=True)
-    auto_execute: bpy.props.BoolProperty(name="Сразу запустить граф", default=False)
+    graph_prompt: bpy.props.StringProperty(name="РћРїРёСЃР°РЅРёРµ РіСЂР°С„Р°", default="", subtype='NONE')
+    clear_existing: bpy.props.BoolProperty(name="РћС‡РёСЃС‚РёС‚СЊ СЃС‚Р°СЂС‹Рµ РЅРѕРґС‹", default=True)
+    auto_execute: bpy.props.BoolProperty(name="РЎСЂР°Р·Сѓ Р·Р°РїСѓСЃС‚РёС‚СЊ РіСЂР°С„", default=False)
 
     @classmethod
     def poll(cls, ntree):
@@ -129,12 +136,12 @@ class Qwen4NodeGraphGenerator(bpy.types.Node):
 
     def draw_buttons(self, context, layout):
         layout.prop(self, "graph_prompt", text="")
-        layout.prop(self, "clear_existing", text="Очистить старые ноды")
-        layout.prop(self, "auto_execute", text="Сразу запустить граф")
+        layout.prop(self, "clear_existing", text="РћС‡РёСЃС‚РёС‚СЊ СЃС‚Р°СЂС‹Рµ РЅРѕРґС‹")
+        layout.prop(self, "auto_execute", text="РЎСЂР°Р·Сѓ Р·Р°РїСѓСЃС‚РёС‚СЊ РіСЂР°С„")
         layout.separator()
         row = layout.row()
         row.scale_y = 1.4
-        row.operator("qwen4.build_ai_graph", text="Собрать граф (AI)", icon='NODETREE')
+        row.operator("qwen4.build_ai_graph", text="РЎРѕР±СЂР°С‚СЊ РіСЂР°С„ (AI)", icon='NODETREE')
 
     def execute(self):
         pass

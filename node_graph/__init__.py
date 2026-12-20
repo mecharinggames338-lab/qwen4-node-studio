@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-Qwen4 Comfy & Node Studio — node_graph package.
+Qwen4 Comfy & Node Studio РІР‚вЂќ node_graph package.
 
 Aggregates all node-graph submodules and exposes register/unregister.
-Registration order: sockets → tree → nodes → executor.
+Registration order: sockets РІвЂ вЂ™ tree РІвЂ вЂ™ nodes РІвЂ вЂ™ executor.
 
-All registration is idempotent — safe to call multiple times.
+All registration is idempotent РІР‚вЂќ safe to call multiple times.
 """
 
 import bpy
@@ -23,6 +23,7 @@ from . import (
     nodes_builders,
     nodes_extended,
     nodes_v3,
+    nodes_v4,
     sockets,
     tree,
 )
@@ -81,6 +82,9 @@ def _add_qwen4_nodes_to_menu(self, context):
     row = box.row()
     row.operator("node.add_node", text="AI Animation & Keyframes", icon='ANIM').type = "Qwen4NodeAnimator"
     row.operator("node.add_node", text="Graph Generator (AI)", icon='NODETREE').type = "Qwen4NodeGraphGenerator"
+    row = box.row()
+    row.operator("node.add_node", text="Curve & Pipe Architect", icon='CURVE_DATA').type = "Qwen4NodeCurveArchitect"
+    row.operator("node.add_node", text="Sci-Fi Greeble & Panels", icon='MOD_EXPLODE').type = "Qwen4NodeGreebleDetailer"
     row.operator("node.add_node", text="Terrain & Biome Builder", icon='RNDCURVE').type = "Qwen4NodeTerrainBuilder"
     
     # Submenu 3: Mesh & Pipeline
@@ -107,6 +111,12 @@ def _add_qwen4_nodes_to_menu(self, context):
     row = box.row()
     row.operator("node.add_node", text="Boolean & Kitbash", icon='MOD_BOOLEAN').type = "Qwen4NodeBooleanKitbash"
     row.operator("node.add_node", text="Array & Radial Cloner", icon='MOD_ARRAY').type = "Qwen4NodeClonerArray"
+    row = box.row()
+    row.operator("node.add_node", text="Symmetry & Mirror Weld", icon='MOD_MIRROR').type = "Qwen4NodeSymmetryMirror"
+    row.operator("node.add_node", text="Voxel Remesh & Smooth", icon='MOD_REMESH').type = "Qwen4NodeVoxelRemesh"
+    row = box.row()
+    row.operator("node.add_node", text="Multi-Mat to 1 Atlas Baker", icon='RENDER_RESULT').type = "Qwen4NodeMultiMatBaker"
+    row.operator("node.add_node", text="Collection & Prefab Group", icon='OUTLINER_COLLECTION').type = "Qwen4NodeSceneOrganizer"
     row.operator("node.add_node", text="Multi-Cam Timeline Switcher", icon='CAMERA_DATA').type = "Qwen4NodeCameraSwitcher"
 
 
@@ -137,15 +147,19 @@ def register():
     for cls in nodes_v3.CLASSES:
         safe_register_class(cls)
 
-    # 7. Node Architect (AI Graph Generator)
+    # 7. v4.0 Procedural & Sculpting Suite nodes
+    for cls in nodes_v4.CLASSES:
+        safe_register_class(cls)
+
+    # 8. Node Architect (AI Graph Generator)
     for cls in node_architect.CLASSES:
         safe_register_class(cls)
 
-    # 8. Executor
+    # 9. Executor
     for cls in executor.CLASSES:
         safe_register_class(cls)
-    
-    # 9. Add nodes to NODE_MT_add menu
+
+    # 10. Add nodes to NODE_MT_add menu
     bpy.types.NODE_MT_add.append(_add_qwen4_nodes_to_menu)
 
 
@@ -156,6 +170,10 @@ def unregister():
 
     # 1. Executor
     for cls in reversed(executor.CLASSES):
+        safe_unregister_class(cls)
+
+    # 2. v4.0 Procedural & Sculpting Suite nodes
+    for cls in reversed(nodes_v4.CLASSES):
         safe_unregister_class(cls)
 
     # 2. Node Architect (AI Graph Generator)
