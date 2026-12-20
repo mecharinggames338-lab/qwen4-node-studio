@@ -13,6 +13,7 @@ import json
 import bpy
 import bpy.app.handlers
 
+from ..bridge import basalt_server
 from ..node_graph.tree import get_or_create_tree
 
 # ---------------------------------------------------------------------------
@@ -583,6 +584,17 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         else:
             layout.label(text="Bridge: Stopped", icon='URL')
 
+        # Basalt local server status + controls
+        layout.separator()
+        if basalt_server.is_online():
+            layout.label(text="Server: Online (128K + Vision)", icon='CHECKMARK')
+        else:
+            layout.label(text="Server: Offline", icon='CANCEL')
+
+        row = layout.row(align=True)
+        row.operator("qwen4.start_basalt_server", icon='PLAY', text="Start")
+        row.operator("qwen4.stop_basalt_server", icon='PAUSE', text="Stop")
+
 
 # ---------------------------------------------------------------------------
 # Status bar (window header) — shows the live graph / Qwen4 status
@@ -717,6 +729,40 @@ class Qwen4_OT_load_workflow(bpy.types.Operator):
 
 
 # ---------------------------------------------------------------------------
+# Basalt local server operators
+# ---------------------------------------------------------------------------
+
+class Qwen4_OT_start_basalt_server(bpy.types.Operator):
+    """Launch the local Basalt inference server in the background."""
+    bl_idname = "qwen4.start_basalt_server"
+    bl_label = "Start Basalt Server"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    def execute(self, context):
+        ok, msg = basalt_server.start_server()
+        if ok:
+            self.report({'INFO'}, msg)
+            return {'FINISHED'}
+        self.report({'ERROR'}, msg)
+        return {'CANCELLED'}
+
+
+class Qwen4_OT_stop_basalt_server(bpy.types.Operator):
+    """Stop the local Basalt server, releasing VRAM for downstream tools."""
+    bl_idname = "qwen4.stop_basalt_server"
+    bl_label = "Stop Basalt Server"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    def execute(self, context):
+        ok, msg = basalt_server.stop_server()
+        if ok:
+            self.report({'INFO'}, msg)
+            return {'FINISHED'}
+        self.report({'WARNING'}, msg)
+        return {'CANCELLED'}
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
@@ -727,4 +773,6 @@ CLASSES = (
     Qwen4_PT_run_graph,
     Qwen4_OT_save_workflow,
     Qwen4_OT_load_workflow,
+    Qwen4_OT_start_basalt_server,
+    Qwen4_OT_stop_basalt_server,
 )

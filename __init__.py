@@ -70,9 +70,12 @@ def register():
     #    Unregister any previous timer first (idempotent re-registration).
     try:
         bpy.app.timers.unregister(_start_bridge_delayed)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
     bpy.app.timers.register(_start_bridge_delayed, first_interval=0.5)
+
+    # 4. Start the Basalt server availability poller (status in the panel).
+    bridge.basalt_server.start_polling()
 
     print("[Qwen4] Qwen4 Comfy & Node Studio registered")
 
@@ -82,11 +85,14 @@ def unregister():
     # 0. Cancel delayed bridge startup if still pending
     try:
         bpy.app.timers.unregister(_start_bridge_delayed)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass
 
     # 1. Stop bridge server
     bridge.live_sync.stop_server()
+
+    # 1b. Stop Basalt server poller + any launched process
+    bridge.basalt_server.shutdown()
 
     # 2. UI
     for cls in reversed(ui.workspace_manager.CLASSES):

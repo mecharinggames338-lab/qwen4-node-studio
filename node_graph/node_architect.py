@@ -9,7 +9,7 @@ import urllib.request
 import bpy
 
 _NODE_CATALOGUE = """\
-NODE TYPES (20):
+NODE TYPES (22):
 1. Qwen4NodePrompt - Out:[0]"Prompt"(str) Props:prompt_text(str)
 2. Qwen4NodeSceneContext - Out:[0]"Context"(str) Props:include_selected(bool)
 3. Qwen4NodeViewportVision - Out:[0]"Image"(str) Props:resolution_pct(int)
@@ -30,6 +30,8 @@ NODE TYPES (20):
 18. Qwen4NodeTextureBaker - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:bake_dir(str,DIR_PATH),resolution(enum:1024,2048,4096),bake_normal(bool),bake_ao(bool). Bakes Normal/AO maps with Cycles (GPU, 32 samples) into PNG files.
 19. Qwen4NodeVariantLoop - In:[0]"Prompt"(str),[1]"Context"(str) Out:[0]"LastObject"(obj) Props:variant_count(int,min=2,max=6,default=3),spacing_x(float,default=2.5). Generates multiple unique object variants in a loop, each offset along X and named _Var01, _Var02, etc.
 20. Qwen4NodeAnimator - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:frame_start(int,default=1),frame_end(int,default=120),loop_anim(bool,default=True). Generates keyframe animations via LLM (keyframe_insert, pose.bones for armatures, CYCLES F-Curve modifier for looping).
+21. Qwen4NodeImagePreview - In:[0]"Image"(str) Out:[0]"Image"(str). Decodes an incoming Base64 PNG into a Blender image datablock and renders it inline as a thumbnail in the node, so vision captures can be inspected visually.
+22. Qwen4NodeIterativeRefiner - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Target"(obj) Props:iterations(int,min=1,max=4,default=2). Vision-guided 360-degree refiner: captures the target from 4 angles, asks the LLM to critique and emit corrected bpy code, applies it, and repeats until PASS or the iteration budget is spent.
 """
 
 _SYSTEM_PROMPT = (
@@ -37,9 +39,10 @@ _SYSTEM_PROMPT = (
     "Design a node graph using ONLY the node types listed below. "
     "\n\n" + _NODE_CATALOGUE + "\n\n"
     "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
-    "Rules: unique int ids from 0, type=one of 20 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
+    "Rules: unique int ids from 0, type=one of 22 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
     "Use Qwen4NodeReferenceImage to feed a reference image into Qwen4NodeLLM or Qwen4NodeGeoNodes; use Qwen4NodeAutoLOD and Qwen4NodeTextureBaker in the mesh pipeline. "
     "Use Qwen4NodeMultiViewVision to capture 4 angles of an object for vision analysis; use Qwen4NodeVariantLoop to generate batch object variants; use Qwen4NodeAnimator for keyframe animation generation. "
+    "Use Qwen4NodeImagePreview to visually inspect a Base64 image inside the graph; use Qwen4NodeIterativeRefiner to run a vision-guided 360-degree refine loop on a target object. "
     "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
 )
 

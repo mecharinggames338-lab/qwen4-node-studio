@@ -11,9 +11,12 @@ Nodes:
   Qwen4NodeVisionCritic    — visual feedback loop with vision model
   Qwen4NodeMeshPolish      — mesh cleanup and pivot adjustment
   Qwen4NodeBatchExport     — batch export to FBX/GLB
+  Qwen4NodeIterativeRefiner— iterative 360° vision-guided refinement
 """
 
+import ast
 import os
+import traceback
 import urllib.error
 
 import bmesh
@@ -21,10 +24,15 @@ import bpy
 
 from .llm_client import (
     AsyncLLMTask,
+    extract_code_block,
     generate_code,
+    last_error_line,
+    request_llm,
     run_async_generator_sync,
     store_code_for_transfer,
+    write_error_log,
 )
+from .nodes_ai import capture_multiview_grid
 from .sockets import SOCKET_TYPES
 
 # ---------------------------------------------------------------------------
@@ -408,12 +416,10 @@ class Qwen4NodeVisionCritic(bpy.types.Node):
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
     def execute(self):
-        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         code = _get_socket_value(self.inputs.get("Code")) or ""
-        image = _get_socket_value(self.inputs.get("Image")) or ""
-        
-        # For now, return the input code unchanged
-        # In real implementation, this would call the vision model API
+
+        # Prompt and Image inputs are reserved for the vision-model API call
+        # (wired in a future revision); for now pass the Code input through.
         _set_output(self, "Code", code)
 
 
@@ -469,18 +475,16 @@ class Qwen4NodeMeshPolish(bpy.types.Node):
         
         try:
             # Add bevel modifier
-            if self.add_bevel:
-                if "Bevel" not in target.modifiers:
-                    mod = target.modifiers.new(name="Bevel", type='BEVEL')
-                    mod.width = 0.02
-                    mod.segments = 2
-            
+            if self.add_bevel and "Bevel" not in target.modifiers:
+                mod = target.modifiers.new(name="Bevel", type='BEVEL')
+                mod.width = 0.02
+                mod.segments = 2
+
             # Add weighted normal modifier
-            if self.weighted_normals:
-                if "WeightedNormal" not in target.modifiers:
-                    mod = target.modifiers.new(name="WeightedNormal", type='WEIGHTED_NORMAL')
-                    mod.keep_sharp = True
-            
+            if self.weighted_normals and "WeightedNormal" not in target.modifiers:
+                mod = target.modifiers.new(name="WeightedNormal", type='WEIGHTED_NORMAL')
+                mod.keep_sharp = True
+
             # Move pivot to bottom
             if self.pivot_to_bottom:
                 # Calculate min Z
@@ -490,9 +494,9 @@ class Qwen4NodeMeshPolish(bpy.types.Node):
                 # Reset mesh data
                 for v in target.data.vertices:
                     v.co.z -= min_z
-            
+
             _set_output(self, "Target", target)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print(f"[Qwen4] MeshPolish error: {e}")
             _set_output(self, "Target", target)
 
@@ -568,7 +572,7 @@ class Qwen4NodeBatchExport(bpy.types.Node):
                 bpy.ops.export_scene.gltf(filepath=filepath, use_selection=True)
             
             print(f"[Qwen4] Exported {target.name} to {filepath}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             print(f"[Qwen4] BatchExport error: {e}")
 
 
@@ -1181,6 +1185,201 @@ class Qwen4NodeAnimator(bpy.types.Node):
 
 
 # ---------------------------------------------------------------------------
+# Iterative 360° Refiner node
+# ---------------------------------------------------------------------------
+
+_REFINER_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 geometry QA expert. You are shown a 2x2 collage of "
+    "the SAME object rendered from four angles: top-left = Front, top-right = "
+    "Back, bottom-left = Left, bottom-right = Iso 3/4. "
+    "Compare the object against the user's original prompt and look for "
+    "geometry or proportion defects: broken topology, non-manifold edges, "
+    "inverted or flipped normals, asymmetric or wrong proportions, stray or "
+    "intersecting geometry, missing faces, bad silhouette. "
+    "If the object fully matches the prompt and has NO defects, reply with the "
+    "single word PASS and nothing else. "
+    "Otherwise reply with a short list of the concrete defects, then a fenced "
+    "```python block containing a complete Blender 5.1 bpy script that fixes "
+    "the Target object in place. "
+    "CRITICAL: the script must reference the existing object via "
+    "obj = bpy.data.objects['<TargetName>'] and MODIFY it (edit its mesh, "
+    "modifiers, or transforms). Do NOT create a new object and do NOT delete "
+    "the target. Use ONLY Blender 5.1 API: never mesh.use_auto_smooth or "
+    "mesh.calc_normals_split(); use ng.interface.new_socket() for Geometry "
+    "Nodes. All bpy operations must run at the top level of the script. "
+    "Return ONLY the PASS word or the defects list plus the code block."
+)
+
+
+class Qwen4NodeIterativeRefiner(bpy.types.Node):
+    """Iterative 360° refinement: capture 4 views, ask Vision to find defects,
+    and apply generated fix code until the model reports PASS (or max iters)."""
+    bl_idname = "Qwen4NodeIterativeRefiner"
+    bl_label = "Iterative 360° Refiner"
+    bl_width_default = 320
+    bl_icon = 'MOD_SCREW'
+
+    iterations: bpy.props.IntProperty(
+        name="Iterations",
+        description="Maximum refinement passes (stops early on PASS)",
+        default=2,
+        min=1,
+        max=4,
+    )
+    api_url: bpy.props.StringProperty(
+        name="API URL",
+        description="OpenAI-compatible chat completions endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        subtype='NONE',
+    )
+    model_name: bpy.props.StringProperty(
+        name="Model",
+        default="qwen4",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 320
+        self.use_custom_color = True
+        self.color = (0.32, 0.20, 0.42)
+        self.inputs.new(SOCKET_TYPES["string"], "Prompt")
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "iterations", text="Iterations")
+        layout.prop(self, "api_url", text="URL")
+        layout.prop(self, "model_name", text="Model")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
+    def _resolve_target(self):
+        """Target object from the socket, falling back to the active object."""
+        target = _get_socket_value(self.inputs.get("Target"))
+        if target is None:
+            target = bpy.context.active_object
+        return target
+
+    def _analyze(self, image_b64, prompt, target_name):
+        """Ask Vision to inspect the collage. Returns (passed, code, raw)."""
+        user_content = [
+            {"type": "text", "text": (
+                f"Original prompt: {prompt or '(none)'}\n"
+                f"Target object name: {target_name}\n"
+                "Inspect the 4-view collage for geometry/proportion defects."
+            )},
+            {"type": "image_url",
+             "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
+        ]
+        raw, _finish = request_llm(
+            [{"role": "system", "content": _REFINER_SYSTEM_PROMPT},
+             {"role": "user", "content": user_content}],
+            self.api_url, self.model_name,
+        )
+        if raw.strip().upper().startswith("PASS"):
+            return True, "", raw
+        return False, extract_code_block(raw), raw
+
+    def _apply_fix(self, code, target_name):
+        """Exec the fix code on the main thread. Returns (ok, error_msg)."""
+        cleaned = extract_code_block(code)
+        if not cleaned:
+            return False, "Empty fix code after cleaning"
+        try:
+            ast.parse(cleaned)
+        except SyntaxError as exc:
+            return False, f"Syntax error in fix code: {exc}"
+
+        namespace = {"bpy": bpy, "bmesh": bmesh, "__name__": "__main__"}
+        try:
+            exec(cleaned, namespace)  # noqa: S102
+        except Exception:  # noqa: BLE001
+            return False, traceback.format_exc()
+
+        if target_name not in bpy.data.objects:
+            return False, f"Target '{target_name}' missing after fix"
+        return True, ""
+
+    def async_run(self):
+        """Generator: capture → analyze → fix, repeating until PASS or max."""
+        self.last_error = ""
+        prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
+        target = self._resolve_target()
+
+        if target is None:
+            self.last_error = "No target object"
+            print("[Qwen4 Refiner] No target object")
+            _set_output(self, "Target", None)
+            return
+
+        target_name = target.name
+        max_iters = self.iterations
+
+        print(f"[Qwen4 Refiner] Target: {target_name}, "
+              f"Prompt: {prompt[:80] if prompt else 'None'}..., "
+              f"Max iterations: {max_iters}")
+
+        for it in range(1, max_iters + 1):
+            print(f"[Qwen4 Refiner] Iteration {it}/{max_iters}: capturing...")
+            image_b64 = capture_multiview_grid(target)
+            if not image_b64:
+                self.last_error = "Multi-view capture failed"
+                print("[Qwen4 Refiner] Capture failed — stopping")
+                break
+
+            # Network call runs off the main thread; bpy work stays on main.
+            task = AsyncLLMTask(
+                lambda img=image_b64, p=prompt, name=target_name:
+                    self._analyze(img, p, name)
+            )
+            completed = yield task
+
+            if completed.error is not None:
+                err = completed.error
+                if isinstance(err, urllib.error.URLError):
+                    self.last_error = f"Connection error: {err.reason}"
+                else:
+                    self.last_error = str(err)
+                print(f"[Qwen4 Refiner] Vision error: {self.last_error}")
+                break
+
+            passed, fix_code, _raw = completed.code
+            if passed:
+                print(f"[Qwen4 Refiner] PASS at iteration {it} — done")
+                break
+
+            print(f"[Qwen4 Refiner] Iteration {it}: defects found, applying fix...")
+            ok, err_msg = self._apply_fix(fix_code, target_name)
+            if not ok:
+                write_error_log(err_msg)
+                self.last_error = last_error_line(err_msg)
+                print(f"[Qwen4 Refiner] Fix failed: {self.last_error}")
+                break
+
+            # Re-read the (possibly modified) target for the next capture.
+            target = bpy.data.objects.get(target_name)
+            if target is None:
+                self.last_error = f"Target '{target_name}' lost after fix"
+                break
+
+        _set_output(self, "Target", target)
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
@@ -1197,4 +1396,5 @@ CLASSES = (
     Qwen4NodeTextureBaker,
     Qwen4NodeVariantLoop,
     Qwen4NodeAnimator,
+    Qwen4NodeIterativeRefiner,
 )

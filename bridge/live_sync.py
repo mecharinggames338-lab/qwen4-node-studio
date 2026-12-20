@@ -101,10 +101,10 @@ def _handle_execute(body):
 
     namespace = {"bpy": bpy, "__name__": "__qwen4_bridge__"}
     try:
-        exec(code, namespace)
+        exec(code, namespace)  # noqa: S102
         result = namespace.get("__result__", None)
         return {"success": True, "result": str(result) if result is not None else "OK"}
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         tb = traceback.format_exc()
         return {"success": False, "error": str(e), "traceback": tb}
 
@@ -253,6 +253,6 @@ def stop_server():
     if _timer_registered:
         try:
             bpy.app.timers.unregister(_timer_callback)
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
         _timer_registered = False

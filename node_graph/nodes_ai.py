@@ -378,184 +378,190 @@ class Qwen4NodeMultiViewVision(bpy.types.Node):
         self.outputs.new(SOCKET_TYPES["image"], "Image")
 
     def execute(self):
-        img_b64 = ""
-        temp_cam = None
-        try:
-            target = _get_socket_value(self.inputs.get("Target"))
-            if target is None:
-                target = bpy.context.active_object
-            if target is None:
-                print("[Qwen4] MultiViewVision: no target object")
-                _set_output(self, "Image", "")
-                return
+        target = _get_socket_value(self.inputs.get("Target"))
+        if target is None:
+            target = bpy.context.active_object
+        if target is None:
+            print("[Qwen4] MultiViewVision: no target object")
+            _set_output(self, "Image", "")
+            return
+        _set_output(self, "Image", capture_multiview_grid(target))
 
-            temp_cam = self._create_temp_camera()
-            frames = self._capture_4_views(target, temp_cam)
-            if not frames:
-                _set_output(self, "Image", "")
-                return
+def _mv_create_temp_camera():
+    """Create a temporary camera object and return it."""
+    cam_data = bpy.data.cameras.new(name="Qwen4_MV_TmpCam")
+    cam_obj = bpy.data.objects.new(name="Qwen4_MV_TmpCam", object_data=cam_data)
+    bpy.context.scene.collection.objects.link(cam_obj)
+    return cam_obj
 
-            img_b64 = self._stitch_grid(frames)
-        except Exception as e:  # noqa: BLE001
-            img_b64 = ""
-            print(f"[Qwen4] MultiViewVision error: {e}")
-        finally:
-            if temp_cam is not None:
-                try:
-                    bpy.data.objects.remove(temp_cam, do_unlink=True)
-                except Exception:  # noqa: BLE001, S110
-                    pass
 
-        _set_output(self, "Image", img_b64)
+def _mv_grab_render_result():
+    """Read 'Render Result' into a numpy float array (h, w, 4)."""
+    render_result = bpy.data.images.get('Render Result')
+    if render_result is None:
+        return None
+    w, h = render_result.size
+    if w == 0 or h == 0:
+        return None
+    pixels = np.array(render_result.pixels[:], dtype=np.float32)
+    return pixels.reshape((h, w, 4))
 
-    def _create_temp_camera(self):
-        """Create a temporary camera object and return it."""
-        cam_data = bpy.data.cameras.new(name="Qwen4_MV_TmpCam")
-        cam_obj = bpy.data.objects.new(name="Qwen4_MV_TmpCam", object_data=cam_data)
-        bpy.context.scene.collection.objects.link(cam_obj)
-        return cam_obj
 
-    def _capture_4_views(self, target, temp_cam):
-        """Render 4 views and return a list of numpy arrays (512x512x4)."""
-        scene = bpy.context.scene
+def _mv_render_view(scene, temp_cam):
+    """Render one view via OpenGL viewport; return numpy array or None."""
+    window = None
+    if bpy.context.window_manager and bpy.context.window_manager.windows:
+        window = bpy.context.window_manager.windows[0]
 
-        # Bounding box → center + size
-        bbox = [target.matrix_world @ Vector(c) for c in target.bound_box]
-        center = sum(bbox, Vector()) / 8.0
-        size = max((p - center).length for p in bbox) * 2.0
-        if size < 0.01:
-            size = 2.0
+    area = None
+    if window is not None:
+        for a in window.screen.areas:
+            if a.type == 'VIEW_3D':
+                area = a
+                break
 
-        old_camera = scene.camera
-        old_res_x = scene.render.resolution_x
-        old_res_y = scene.render.resolution_y
-        old_pct = scene.render.resolution_percentage
-
-        frames = []
-        try:
-            scene.render.resolution_x = 512
-            scene.render.resolution_y = 512
-            scene.render.resolution_percentage = 100
-
-            for direction, label in _MV_VIEWS:
-                cam_loc = center + direction.normalized() * size * 2.0
-                temp_cam.location = cam_loc
-                look_dir = center - cam_loc
-                rot_quat = look_dir.to_track_quat('-Z', 'Y')
-                temp_cam.rotation_euler = rot_quat.to_euler()
-
-                scene.camera = temp_cam
-                frame = self._render_view(scene, temp_cam)
-                if frame is not None:
-                    frames.append(frame)
-                    print(f"[Qwen4] MultiViewVision: captured {label}")
-                else:
-                    print(f"[Qwen4] MultiViewVision: {label} render failed")
-        finally:
-            scene.camera = old_camera
-            scene.render.resolution_x = old_res_x
-            scene.render.resolution_y = old_res_y
-            scene.render.resolution_percentage = old_pct
-
-        return frames
-
-    def _render_view(self, scene, temp_cam):
-        """Render one view via OpenGL viewport; return numpy array or None."""
-        window = None
-        if bpy.context.window_manager and bpy.context.window_manager.windows:
-            window = bpy.context.window_manager.windows[0]
-
-        area = None
-        if window is not None:
-            for a in window.screen.areas:
-                if a.type == 'VIEW_3D':
-                    area = a
-                    break
-
-        if area is not None:
-            region = next((r for r in area.regions if r.type == 'WINDOW'), None)
-            if region is not None:
-                try:
-                    r3d = area.spaces.active.region_3d
-                    r3d.view_perspective = 'CAMERA'
-                except Exception as e:  # noqa: BLE001
-                    print(f"[Qwen4] MultiViewVision: region_3d setup failed: {e}")
-
-                try:
-                    with bpy.context.temp_override(
-                        window=window, area=area, region=region,
-                    ):
-                        bpy.ops.render.opengl(write_still=True, view_context=True)
-                    return self._grab_render_result()
-                except Exception as e:  # noqa: BLE001
-                    print(f"[Qwen4] MultiViewVision: OpenGL render failed ({e}), "
-                          f"falling back to render.render()")
-
-        # Fallback: standard render through the scene camera
-        try:
-            with bpy.context.temp_override(scene=scene):
-                bpy.ops.render.render(write_still=True)
-            return self._grab_render_result()
-        except Exception as e:  # noqa: BLE001
-            print(f"[Qwen4] MultiViewVision: render.render() failed: {e}")
-            return None
-
-    def _grab_render_result(self):
-        """Read 'Render Result' into a 512x512x4 numpy float array."""
-        render_result = bpy.data.images.get('Render Result')
-        if render_result is None:
-            return None
-        w, h = render_result.size
-        if w == 0 or h == 0:
-            return None
-        pixels = np.array(render_result.pixels[:], dtype=np.float32)
-        pixels = pixels.reshape((h, w, 4))
-        return pixels
-
-    def _stitch_grid(self, frames):
-        """Stitch 4 frames into a 1024x1024 grid and return Base64 PNG."""
-        if len(frames) < 4:
-            print(f"[Qwen4] MultiViewVision: only {len(frames)} frames, "
-                  f"need 4 — returning empty")
-            return ""
-
-        # 2x2 grid: 512x512 per cell → 1024x1024 total
-        grid = np.zeros((1024, 1024, 4), dtype=np.float32)
-        # Layout:  Front | Back
-        #          Left  | Iso
-        grid[0:512, 0:512] = frames[0]        # Front  (top-left)
-        grid[0:512, 512:1024] = frames[1]     # Back   (top-right)
-        grid[512:1024, 0:512] = frames[2]     # Left   (bottom-left)
-        grid[512:1024, 512:1024] = frames[3]  # Iso    (bottom-right)
-
-        img = bpy.data.images.new(
-            name="Qwen4_MultiView",
-            width=1024,
-            height=1024,
-            alpha=True,
-        )
-        img.pixels = grid.flatten().tolist()
-
-        temp_path = os.path.join(tempfile.gettempdir(), "qwen4_multiview.png")
-        try:
-            img.filepath_raw = temp_path
-            img.file_format = 'PNG'
-            img.save()
-            with open(temp_path, 'rb') as f:
-                return base64.b64encode(f.read()).decode('ascii')
-        except Exception as e:  # noqa: BLE001
-            print(f"[Qwen4] MultiViewVision: save failed: {e}")
-            return ""
-        finally:
+    if area is not None:
+        region = next((r for r in area.regions if r.type == 'WINDOW'), None)
+        if region is not None:
             try:
-                bpy.data.images.remove(img)
+                r3d = area.spaces.active.region_3d
+                r3d.view_perspective = 'CAMERA'
+            except Exception as e:  # noqa: BLE001
+                print(f"[Qwen4] MultiViewVision: region_3d setup failed: {e}")
+
+            try:
+                with bpy.context.temp_override(
+                    window=window, area=area, region=region,
+                ):
+                    bpy.ops.render.opengl(write_still=True, view_context=True)
+                return _mv_grab_render_result()
+            except Exception as e:  # noqa: BLE001
+                print(f"[Qwen4] MultiViewVision: OpenGL render failed ({e}), "
+                      f"falling back to render.render()")
+
+    # Fallback: standard render through the scene camera
+    try:
+        with bpy.context.temp_override(scene=scene):
+            bpy.ops.render.render(write_still=True)
+        return _mv_grab_render_result()
+    except Exception as e:  # noqa: BLE001
+        print(f"[Qwen4] MultiViewVision: render.render() failed: {e}")
+        return None
+
+def _mv_capture_4_views(target, temp_cam, cell_size=512):
+    """Render 4 views and return a list of numpy arrays (cell_size^2 x 4)."""
+    scene = bpy.context.scene
+
+    # Bounding box → center + size
+    bbox = [target.matrix_world @ Vector(c) for c in target.bound_box]
+    center = sum(bbox, Vector()) / 8.0
+    size = max((p - center).length for p in bbox) * 2.0
+    if size < 0.01:
+        size = 2.0
+
+    old_camera = scene.camera
+    old_res_x = scene.render.resolution_x
+    old_res_y = scene.render.resolution_y
+    old_pct = scene.render.resolution_percentage
+
+    frames = []
+    try:
+        scene.render.resolution_x = cell_size
+        scene.render.resolution_y = cell_size
+        scene.render.resolution_percentage = 100
+
+        for direction, label in _MV_VIEWS:
+            cam_loc = center + direction.normalized() * size * 2.0
+            temp_cam.location = cam_loc
+            look_dir = center - cam_loc
+            rot_quat = look_dir.to_track_quat('-Z', 'Y')
+            temp_cam.rotation_euler = rot_quat.to_euler()
+
+            scene.camera = temp_cam
+            frame = _mv_render_view(scene, temp_cam)
+            if frame is not None:
+                frames.append(frame)
+                print(f"[Qwen4] MultiViewVision: captured {label}")
+            else:
+                print(f"[Qwen4] MultiViewVision: {label} render failed")
+    finally:
+        scene.camera = old_camera
+        scene.render.resolution_x = old_res_x
+        scene.render.resolution_y = old_res_y
+        scene.render.resolution_percentage = old_pct
+
+    return frames
+
+
+def _mv_stitch_grid(frames, cell_size=512):
+    """Stitch 4 frames into a 2x2 grid and return Base64 PNG."""
+    if len(frames) < 4:
+        print(f"[Qwen4] MultiViewVision: only {len(frames)} frames, "
+              f"need 4 — returning empty")
+        return ""
+
+    grid_size = cell_size * 2
+    grid = np.zeros((grid_size, grid_size, 4), dtype=np.float32)
+    # Layout:  Front | Back
+    #          Left  | Iso
+    grid[0:cell_size, 0:cell_size] = frames[0]                  # Front (top-left)
+    grid[0:cell_size, cell_size:grid_size] = frames[1]          # Back  (top-right)
+    grid[cell_size:grid_size, 0:cell_size] = frames[2]          # Left  (bottom-left)
+    grid[cell_size:grid_size, cell_size:grid_size] = frames[3]  # Iso   (bottom-right)
+
+    img = bpy.data.images.new(
+        name="Qwen4_MultiView",
+        width=grid_size,
+        height=grid_size,
+        alpha=True,
+    )
+    img.pixels = grid.flatten().tolist()
+
+    temp_path = os.path.join(tempfile.gettempdir(), "qwen4_multiview.png")
+    try:
+        img.filepath_raw = temp_path
+        img.file_format = 'PNG'
+        img.save()
+        with open(temp_path, 'rb') as f:
+            return base64.b64encode(f.read()).decode('ascii')
+    except Exception as e:  # noqa: BLE001
+        print(f"[Qwen4] MultiViewVision: save failed: {e}")
+        return ""
+    finally:
+        try:
+            bpy.data.images.remove(img)
+        except Exception:  # noqa: BLE001, S110
+            pass
+        if os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+
+
+def capture_multiview_grid(target, cell_size=512):
+    """Capture *target* from 4 angles and stitch into a 2x2 grid.
+
+    Returns a Base64 PNG string ("" on failure). Creates and removes a
+    temporary camera. Shared by :class:`Qwen4NodeMultiViewVision` and the
+    Iterative Refiner node (in ``nodes_extended``).
+    """
+    temp_cam = None
+    try:
+        temp_cam = _mv_create_temp_camera()
+        frames = _mv_capture_4_views(target, temp_cam, cell_size)
+        if not frames:
+            return ""
+        return _mv_stitch_grid(frames, cell_size)
+    except Exception as e:  # noqa: BLE001
+        print(f"[Qwen4] MultiViewVision error: {e}")
+        return ""
+    finally:
+        if temp_cam is not None:
+            try:
+                bpy.data.objects.remove(temp_cam, do_unlink=True)
             except Exception:  # noqa: BLE001, S110
                 pass
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
 
 
 # ---------------------------------------------------------------------------
@@ -751,6 +757,73 @@ class Qwen4NodeLLM(bpy.types.Node):
 
 
 # ---------------------------------------------------------------------------
+# Image Preview node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeImagePreview(bpy.types.Node):
+    """Decodes an incoming Base64 PNG, shows it inline, and passes it through."""
+    bl_idname = "Qwen4NodeImagePreview"
+    bl_label = "Image Preview"
+    bl_width_default = 260
+    bl_icon = 'IMAGE'
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 260
+        self.use_custom_color = True
+        self.color = (0.18, 0.28, 0.42)
+        self.inputs.new(SOCKET_TYPES["image"], "Image")
+        self.outputs.new(SOCKET_TYPES["image"], "Image")
+
+    def _ensure_preview(self):
+        """Decode the incoming Base64 PNG into ``bpy.data.images`` and build a
+        preview. Returns the icon id to draw, or 0 if unavailable."""
+        image_b64 = _get_socket_value(self.inputs.get("Image"))
+        if not image_b64:
+            return 0
+
+        img = bpy.data.images.get("Qwen4_Preview")
+        if img is None:
+            img = bpy.data.images.new(
+                name="Qwen4_Preview", width=1, height=1, alpha=True,
+            )
+
+        temp_path = os.path.join(tempfile.gettempdir(), "qwen4_preview.png")
+        try:
+            with open(temp_path, 'wb') as f:
+                f.write(base64.b64decode(image_b64))
+            img.filepath_raw = temp_path
+            img.file_format = 'PNG'
+            img.reload()
+            img.preview_ensure()
+            return img.preview.icon_id
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] ImagePreview: decode failed: {e}")
+            return 0
+        finally:
+            if os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+
+    def draw_buttons(self, context, layout):
+        icon_id = self._ensure_preview()
+        if icon_id:
+            layout.template_icon(icon_value=icon_id, scale=8.0)
+        else:
+            layout.label(text="No image", icon='IMAGE')
+
+    def execute(self):
+        # Pass-through: forward the incoming image to the output unchanged.
+        image_b64 = _get_socket_value(self.inputs.get("Image"))
+        _set_output(self, "Image", image_b64 or "")
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
@@ -761,4 +834,5 @@ CLASSES = (
     Qwen4NodeReferenceImage,
     Qwen4NodeMultiViewVision,
     Qwen4NodeLLM,
+    Qwen4NodeImagePreview,
 )

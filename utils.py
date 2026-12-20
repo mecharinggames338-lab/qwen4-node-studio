@@ -25,7 +25,7 @@ def safe_register_class(cls):
     # regardless of whether our tracking flag is in sync.
     try:
         bpy.utils.unregister_class(cls)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass  # Not registered — safe to ignore
 
     # Now register
@@ -40,7 +40,7 @@ def safe_unregister_class(cls):
     """
     try:
         bpy.utils.unregister_class(cls)
-    except Exception:
+    except Exception:  # noqa: BLE001, S110
         pass  # Not registered — safe to ignore
 
 

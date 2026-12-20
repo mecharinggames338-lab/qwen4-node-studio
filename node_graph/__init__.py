@@ -57,6 +57,8 @@ def _add_qwen4_nodes_to_menu(self, context):
     row = box.row()
     row.operator("node.add_node", text="Reference Image", icon='FILE_IMAGE').type = "Qwen4NodeReferenceImage"
     row.operator("node.add_node", text="Multi-View 4x Vision", icon='VIEW3D').type = "Qwen4NodeMultiViewVision"
+    row = box.row()
+    row.operator("node.add_node", text="Image Preview", icon='IMAGE').type = "Qwen4NodeImagePreview"
     
     # Submenu 2: AI Generators
     box = layout.box()
@@ -86,6 +88,8 @@ def _add_qwen4_nodes_to_menu(self, context):
     row = box.row()
     row.operator("node.add_node", text="Auto-LOD & Retopo", icon='MOD_DECIM').type = "Qwen4NodeAutoLOD"
     row.operator("node.add_node", text="Cycles Texture Baker", icon='IMAGE').type = "Qwen4NodeTextureBaker"
+    row = box.row()
+    row.operator("node.add_node", text="Iterative Refiner", icon='MOD_SIMPLE_DEFORM').type = "Qwen4NodeIterativeRefiner"
 
 
 def register():
