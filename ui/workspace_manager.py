@@ -761,6 +761,10 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         row.operator("qwen4.start_basalt_server", icon='PLAY', text="Start")
         row.operator("qwen4.stop_basalt_server", icon='PAUSE', text="Stop")
 
+        # Author credit
+        layout.separator()
+        layout.label(text="Author: mecharing", icon='USER')
+
 
 # ---------------------------------------------------------------------------
 # Status bar (window header) — shows the live graph / Qwen4 status

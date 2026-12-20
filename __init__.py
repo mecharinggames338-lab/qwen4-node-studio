@@ -3,6 +3,7 @@
 Qwen4 Comfy & Node Studio
 =========================
 AI-powered node-based 3D content generation pipeline for Blender 5.1.
+Author: mecharing (https://github.com/mecharing)
 
 Modules:
   node_graph/  — sockets, tree, AI nodes, builder nodes, executor
@@ -15,13 +16,13 @@ without restarting Blender (e.g., after Reload Scripts or re-enabling).
 
 bl_info = {
     "name": "Qwen4 Comfy & Node Studio",
-    "author": "Qwen4 Studio",
+    "author": "mecharing",
     "version": (6, 0, 0),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar > Qwen4",
     "description": "AI-powered node-based 3D content generation pipeline",
     "warning": "",
-    "doc_url": "",
+    "doc_url": "https://github.com/mecharing",
     "category": "Node",
 }
 
