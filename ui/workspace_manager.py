@@ -8,6 +8,8 @@ Creates a ComfyUI-style workspace:
   Panel — Run Graph button in the 3D Viewport sidebar
 """
 
+import json
+
 import bpy
 import bpy.app.handlers
 
@@ -365,6 +367,142 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
         tree.links.new(prompt.outputs["Prompt"], llm.inputs["Prompt"])
         tree.links.new(llm.outputs["Code"], exec_node.inputs["Code"])
 
+# ---------------------------------------------------------------------------
+# Workflow save / load helpers (JSON, ComfyUI-style)
+# ---------------------------------------------------------------------------
+
+# Built-in / runtime node properties that must NOT be serialised.
+_SKIP_NODE_PROPS = {
+    'name', 'label', 'location', 'location_absolute', 'width', 'height',
+    'color', 'use_custom_color', 'dimensions', 'type', 'select', 'hide',
+    'mute', 'lock', 'parent', 'warning_propagation', 'inputs',
+    'outputs', 'internal_links', 'bl_idname', 'bl_label',
+    'last_error', 'attempts_used',
+}
+
+
+def _get_qwen4_tree(context):
+    """Find the active Qwen4NodeTree from the scene, else any in bpy.data."""
+    scene = context.scene
+    if scene is not None and hasattr(scene, 'qwen4_props'):
+        tree = bpy.data.node_groups.get(scene.qwen4_props.tree_name)
+        if tree is not None and tree.bl_idname == "Qwen4NodeTree":
+            return tree
+    for tree in bpy.data.node_groups:
+        if tree.bl_idname == "Qwen4NodeTree":
+            return tree
+    return None
+
+
+def _serialize_node_props(node):
+    """Collect settable scalar properties of *node* into a plain dict."""
+    props = {}
+    for prop in node.bl_rna.properties:
+        name = prop.identifier
+        if name in _SKIP_NODE_PROPS or prop.is_readonly:
+            continue
+        ptype = prop.type
+        if ptype not in ('BOOLEAN', 'INT', 'FLOAT', 'STRING', 'ENUM'):
+            continue
+        try:
+            value = getattr(node, name)
+        except Exception:  # noqa: BLE001, S112
+            continue
+        try:
+            if ptype == 'BOOLEAN':
+                props[name] = bool(value)
+            elif ptype == 'INT':
+                props[name] = int(value)
+            elif ptype == 'FLOAT':
+                props[name] = float(value)
+            else:  # STRING / ENUM
+                props[name] = str(value)
+        except (TypeError, ValueError):
+            # Property reports a scalar RNA type but returns a non-scalar
+            # value (e.g. a Vector) — skip it rather than crash.
+            continue
+    return props
+
+
+def _serialize_tree(tree):
+    """Serialize a node tree (nodes + locations + props + links) to a dict."""
+    nodes = []
+    for idx, node in enumerate(tree.nodes):
+        loc = node.location
+        nodes.append({
+            "id": idx,
+            "type": node.bl_idname,
+            "name": node.name,
+            "location": [round(float(loc[0]), 1), round(float(loc[1]), 1)],
+            "props": _serialize_node_props(node),
+        })
+    links = [{
+        "from_node": link.from_node.name,
+        "from_socket": link.from_socket.name,
+        "to_node": link.to_node.name,
+        "to_socket": link.to_socket.name,
+    } for link in tree.links]
+    return {"tree_name": tree.name, "nodes": nodes, "links": links}
+
+
+def _deserialize_node_props(node, props):
+    """Apply saved properties to *node* (best-effort, like _build_graph)."""
+    for name, value in props.items():
+        if not hasattr(node, name):
+            continue
+        try:
+            setattr(node, name, value)
+        except (TypeError, ValueError, AttributeError):
+            pass
+
+
+def _deserialize_tree(tree, data):
+    """Rebuild a node tree from serialized *data*. Returns (nodes, links)."""
+    tree.links.clear()
+    tree.nodes.clear()
+
+    name_map = {}
+    nc = 0
+    for nd in data.get("nodes", []):
+        ntype = nd.get("type", "")
+        if not ntype:
+            continue
+        try:
+            node = tree.nodes.new(type=ntype)
+        except TypeError:
+            continue
+        saved_name = nd.get("name")
+        if saved_name:
+            try:
+                node.name = saved_name
+            except (TypeError, ValueError):
+                pass
+        loc = nd.get("location")
+        if loc and len(loc) >= 2:
+            node.location = (loc[0], loc[1])
+        _deserialize_node_props(node, nd.get("props", {}))
+        name_map[node.name] = node
+        nc += 1
+
+    lc = 0
+    for ld in data.get("links", []):
+        from_node = name_map.get(ld.get("from_node"))
+        to_node = name_map.get(ld.get("to_node"))
+        if from_node is None or to_node is None:
+            continue
+        out_sock = from_node.outputs.get(ld.get("from_socket", ""))
+        in_sock = to_node.inputs.get(ld.get("to_socket", ""))
+        if out_sock is None or in_sock is None:
+            continue
+        try:
+            tree.links.new(out_sock, in_sock)
+            lc += 1
+        except Exception:  # noqa: BLE001, S110
+            pass
+
+    return nc, lc
+
+
 class Qwen4_PT_run_graph(bpy.types.Panel):
     """Panel in the 3D Viewport sidebar for running the node graph."""
     bl_label = "Qwen4 Node Studio"
@@ -410,6 +548,11 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         # Workspace button
         row = layout.row()
         row.operator("qwen4.create_workspace", icon='FORWARD', text="Setup Workspace")
+
+        # Workflow save / load buttons
+        row = layout.row(align=True)
+        row.operator("qwen4.save_workflow", icon='FILE_TICK', text="Сохранить граф")
+        row.operator("qwen4.load_workflow", icon='FILE_REFRESH', text="Загрузить граф")
 
         # Tree info
         tree = None
@@ -488,6 +631,91 @@ def unregister_statusbar():
     _statusbar_handler = None
 
 
+class Qwen4_OT_save_workflow(bpy.types.Operator):
+    """Save the current node graph to a JSON workflow file."""
+    bl_idname = "qwen4.save_workflow"
+    bl_label = "Сохранить граф"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    filepath: bpy.props.StringProperty(
+        name="Файл",
+        description="Workflow JSON file",
+        default="",
+        subtype='FILE_PATH',
+    )
+    filter_glob: bpy.props.StringProperty(
+        default="*.json",
+        options={'HIDDEN'},
+    )
+
+    def invoke(self, context, event):
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            self.report({'ERROR'}, "Нет графа Qwen4 в сцене")
+            return {'CANCELLED'}
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            self.report({'ERROR'}, "Нет графа Qwen4 в сцене")
+            return {'CANCELLED'}
+        try:
+            data = _serialize_tree(tree)
+            with open(self.filepath, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            self.report({'ERROR'}, f"Не удалось сохранить: {e}")
+            return {'CANCELLED'}
+        self.report(
+            {'INFO'},
+            f"Сохранено: {len(data['nodes'])} нод, {len(data['links'])} связей",
+        )
+        return {'FINISHED'}
+
+
+class Qwen4_OT_load_workflow(bpy.types.Operator):
+    """Load a node graph from a JSON workflow file."""
+    bl_idname = "qwen4.load_workflow"
+    bl_label = "Загрузить граф"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    filepath: bpy.props.StringProperty(
+        name="Файл",
+        description="Workflow JSON file",
+        default="",
+        subtype='FILE_PATH',
+    )
+    filter_glob: bpy.props.StringProperty(
+        default="*.json",
+        options={'HIDDEN'},
+    )
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        try:
+            with open(self.filepath, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError) as e:
+            self.report({'ERROR'}, f"Не удалось загрузить: {e}")
+            return {'CANCELLED'}
+
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            tree = get_or_create_tree()
+        if tree is None:
+            self.report({'ERROR'}, "Не удалось создать граф Qwen4")
+            return {'CANCELLED'}
+
+        nc, lc = _deserialize_tree(tree, data)
+        self.report({'INFO'}, f"Загружено: {nc} нод, {lc} связей")
+        return {'FINISHED'}
+
+
 # ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
@@ -497,4 +725,6 @@ CLASSES = (
     Qwen4_OT_create_template_graph,
     Qwen4_OT_create_graph_preset,
     Qwen4_PT_run_graph,
+    Qwen4_OT_save_workflow,
+    Qwen4_OT_load_workflow,
 )

@@ -45,6 +45,58 @@ def _set_output(node, name, value):
         sock.default_value = value
 
 
+def _load_image_as_base64(filepath, max_dim=1024):
+    """Read an image file, downscale it and return a Base64 PNG string.
+
+    The image is resized so its longest side is at most *max_dim* pixels
+    (via ``bpy.data.images.scale``) before being encoded. Returns an empty
+    string on any error (missing file, unreadable image, etc.).
+    """
+    if not filepath:
+        return ""
+    abs_path = bpy.path.abspath(filepath)
+    if not os.path.isfile(abs_path):
+        print(f"[Qwen4] ReferenceImage: file not found: {abs_path}")
+        return ""
+
+    img = None
+    temp_path = None
+    try:
+        img = bpy.data.images.load(abs_path, check_existing=False)
+        width, height = img.size
+        if max(width, height) > max_dim:
+            try:
+                scale = max_dim / max(width, height)
+                new_w = max(1, round(width * scale))
+                new_h = max(1, round(height * scale))
+                img.scale(new_w, new_h)
+            except Exception as e:  # noqa: BLE001
+                print(f"[Qwen4] ReferenceImage: resize failed ({e}), "
+                      f"using original size")
+
+        temp_path = os.path.join(tempfile.gettempdir(), "qwen4_ref_image.png")
+        img.filepath_raw = temp_path
+        img.file_format = 'PNG'
+        img.save()
+
+        with open(temp_path, 'rb') as f:
+            return base64.b64encode(f.read()).decode('ascii')
+    except Exception as e:  # noqa: BLE001
+        print(f"[Qwen4] ReferenceImage error: {e}")
+        return ""
+    finally:
+        if img is not None:
+            try:
+                bpy.data.images.remove(img)
+            except Exception:  # noqa: BLE001, S110
+                pass
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+
+
 # Code-extraction and truncation-detection helpers live in llm_client.py.
 
 
@@ -247,6 +299,46 @@ class Qwen4NodeViewportVision(bpy.types.Node):
 
 
 # ---------------------------------------------------------------------------
+# Reference Image node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeReferenceImage(bpy.types.Node):
+    """Load a reference image from disk and emit it as a Base64 PNG.
+
+    The image is downscaled to at most 1024 px on its longest side (via
+    ``bpy.data.images``) so it can be fed to the LLM Generator or the
+    Geometry Nodes Builder without exceeding request-size limits.
+    """
+    bl_idname = "Qwen4NodeReferenceImage"
+    bl_label = "Reference Image"
+    bl_width_default = 260
+    bl_icon = 'FILE_IMAGE'
+
+    image_path: bpy.props.StringProperty(
+        name="Файл",
+        description="Path to the reference image file",
+        default="",
+        subtype='FILE_PATH',
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.28, 0.42)
+        self.outputs.new(SOCKET_TYPES["image"], "Image")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "image_path", text="")
+
+    def execute(self):
+        _set_output(self, "Image", _load_image_as_base64(self.image_path))
+
+
+# ---------------------------------------------------------------------------
 # LLM node
 # ---------------------------------------------------------------------------
 
@@ -446,5 +538,6 @@ CLASSES = (
     Qwen4NodePrompt,
     Qwen4NodeSceneContext,
     Qwen4NodeViewportVision,
+    Qwen4NodeReferenceImage,
     Qwen4NodeLLM,
 )

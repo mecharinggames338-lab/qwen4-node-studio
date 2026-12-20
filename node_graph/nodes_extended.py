@@ -16,6 +16,7 @@ Nodes:
 import os
 import urllib.error
 
+import bmesh
 import bpy
 
 from .llm_client import (
@@ -572,6 +573,314 @@ class Qwen4NodeBatchExport(bpy.types.Node):
 
 
 # ---------------------------------------------------------------------------
+# Auto-LOD & Retopo node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeAutoLOD(bpy.types.Node):
+    """Retopo (tris → quads) and automatic LOD generation.
+
+    Optionally merges triangles into quads on the target mesh, then creates
+    lightweight ``<Name>_LOD1`` / ``<Name>_LOD2`` copies carrying a Decimate
+    modifier (UVs preserved through the duplicated mesh data) in the same
+    collection as the target.
+    """
+    bl_idname = "Qwen4NodeAutoLOD"
+    bl_label = "Auto-LOD & Retopo"
+    bl_width_default = 300
+    bl_icon = 'MOD_DECIM'
+
+    quadrangulate: bpy.props.BoolProperty(
+        name="Tris to Quads",
+        description="Merge triangles into quads (retopo cleanup)",
+        default=True,
+    )
+    generate_lods: bpy.props.BoolProperty(
+        name="Создать LOD1 / LOD2",
+        description="Create decimated LOD copies",
+        default=False,
+    )
+    lod1_ratio: bpy.props.FloatProperty(
+        name="LOD1 Ratio",
+        description="Decimate ratio for LOD1",
+        default=0.5,
+        min=0.0,
+        max=1.0,
+    )
+    lod2_ratio: bpy.props.FloatProperty(
+        name="LOD2 Ratio",
+        description="Decimate ratio for LOD2",
+        default=0.25,
+        min=0.0,
+        max=1.0,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "quadrangulate", text="Tris to Quads")
+        layout.prop(self, "generate_lods", text="Создать LOD1 / LOD2")
+        if self.generate_lods:
+            layout.prop(self, "lod1_ratio", text="LOD1")
+            layout.prop(self, "lod2_ratio", text="LOD2")
+
+    def execute(self):
+        target = _get_socket_value(self.inputs.get("Target"))
+        if target is None or target.type != 'MESH':
+            _set_output(self, "Target", None)
+            return
+
+        try:
+            if self.quadrangulate:
+                self._quadrangulate(target)
+            if self.generate_lods:
+                self._create_lods(target)
+            _set_output(self, "Target", target)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] AutoLOD error: {e}")
+            _set_output(self, "Target", target)
+
+    def _quadrangulate(self, obj):
+        """Merge triangles into quads on *obj* using bmesh (data-API)."""
+        mesh = obj.data
+        bm = bmesh.new()
+        try:
+            bm.from_mesh(mesh)
+            tri_faces = [f for f in bm.faces if len(f.verts) == 3]
+            if tri_faces:
+                bmesh.ops.join_triangles(
+                    bm,
+                    faces=tri_faces,
+                    angle_face_threshold=0.523599,
+                    angle_shape_threshold=0.523599,
+                )
+            bm.to_mesh(mesh)
+            mesh.update()
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] AutoLOD: quadrangulate failed: {e}")
+        finally:
+            bm.free()
+
+    def _create_lods(self, target):
+        """Create ``<Name>_LOD1`` / ``<Name>_LOD2`` decimated copies."""
+        for suffix, ratio in (("_LOD1", self.lod1_ratio),
+                              ("_LOD2", self.lod2_ratio)):
+            lod_name = f"{target.name}{suffix}"
+            existing = bpy.data.objects.get(lod_name)
+            if existing is not None:
+                bpy.data.objects.remove(existing, do_unlink=True)
+
+            lod_obj = target.copy()
+            lod_obj.data = target.data.copy()
+            lod_obj.name = lod_name
+            lod_obj.data.name = lod_name
+
+            mod = lod_obj.modifiers.new(name="Decimate", type='DECIMATE')
+            mod.decimate_type = 'COLLAPSE'
+            mod.ratio = ratio
+
+            if target.users_collection:
+                target.users_collection[0].objects.link(lod_obj)
+            else:
+                bpy.context.scene.collection.objects.link(lod_obj)
+            print(f"[Qwen4] AutoLOD: created {lod_name} (ratio={ratio})")
+
+
+# ---------------------------------------------------------------------------
+# Cycles Texture Baker node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeTextureBaker(bpy.types.Node):
+    """Bake Normal / AO maps for the target object with Cycles.
+
+    Temporarily switches the render engine to Cycles (GPU, 32 samples),
+    bakes the enabled maps into PNG files under *bake_dir*, then restores
+    the original render settings. Baking is a main-thread bpy operation, so
+    it runs synchronously inside the GraphRunner timer tick.
+    """
+    bl_idname = "Qwen4NodeTextureBaker"
+    bl_label = "Cycles Texture Baker"
+    bl_width_default = 300
+    bl_icon = 'IMAGE'
+
+    bake_dir: bpy.props.StringProperty(
+        name="Bake Directory",
+        description="Directory for the baked PNG files",
+        default="//textures",
+        subtype='DIR_PATH',
+    )
+    resolution: bpy.props.EnumProperty(
+        name="Resolution",
+        description="Bake texture resolution",
+        items=[
+            ('1024', "1024", "1024 x 1024"),
+            ('2048', "2048", "2048 x 2048"),
+            ('4096', "4096", "4096 x 4096"),
+        ],
+        default='2048',
+    )
+    bake_normal: bpy.props.BoolProperty(
+        name="Bake Normal",
+        description="Bake a normal map",
+        default=True,
+    )
+    bake_ao: bpy.props.BoolProperty(
+        name="Bake AO",
+        description="Bake an ambient occlusion map",
+        default=True,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 280
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "bake_dir", text="")
+        layout.prop(self, "resolution", text="")
+        layout.prop(self, "bake_normal", text="Normal")
+        layout.prop(self, "bake_ao", text="AO")
+
+    def execute(self):
+        target = _get_socket_value(self.inputs.get("Target"))
+        if target is None or target.type != 'MESH':
+            _set_output(self, "Target", None)
+            return
+
+        if not self.bake_normal and not self.bake_ao:
+            print("[Qwen4] TextureBaker: no maps selected, skipping")
+            _set_output(self, "Target", target)
+            return
+
+        try:
+            self._bake_maps(target)
+            _set_output(self, "Target", target)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] TextureBaker error: {e}")
+            _set_output(self, "Target", target)
+
+    # -- baking helpers -----------------------------------------------------
+
+    def _bake_maps(self, obj):
+        """Switch to Cycles GPU, bake the enabled maps, restore settings."""
+        scene = bpy.context.scene
+        res = int(self.resolution)
+
+        old_engine = scene.render.engine
+        old_device = getattr(scene.cycles, 'device', 'CPU')
+        old_samples = getattr(scene.cycles, 'samples', 128)
+
+        try:
+            scene.render.engine = 'CYCLES'
+            scene.cycles.samples = 32
+            self._enable_gpu(scene)
+
+            bake_path = bpy.path.abspath(self.bake_dir)
+            os.makedirs(bake_path, exist_ok=True)
+
+            maps = []
+            if self.bake_normal:
+                maps.append(('NORMAL', 'normal'))
+            if self.bake_ao:
+                maps.append(('AO', 'ao'))
+
+            for bake_type, map_name in maps:
+                self._bake_single_map(obj, bake_type, map_name, res, bake_path)
+        finally:
+            scene.render.engine = old_engine
+            scene.cycles.device = old_device
+            scene.cycles.samples = old_samples
+
+    def _enable_gpu(self, scene):
+        """Try to enable a GPU compute device for Cycles; fall back to CPU."""
+        try:
+            prefs = bpy.context.preferences.addons.get('cycles')
+            if prefs is None:
+                return False
+            cprefs = prefs.preferences
+            for device_type in ('OPTIX', 'CUDA', 'HIP', 'METAL', 'ONEAPI'):
+                try:
+                    cprefs.compute_device_type = device_type
+                except TypeError:
+                    continue
+                cprefs.get_devices()
+                if any(d.type != 'CPU' for d in cprefs.devices):
+                    for dev in cprefs.devices:
+                        dev.use = True
+                    scene.cycles.device = 'GPU'
+                    print(f"[Qwen4] TextureBaker: using GPU ({device_type})")
+                    return True
+            print("[Qwen4] TextureBaker: no GPU found, using CPU")
+            return False
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] TextureBaker: GPU setup failed: {e}")
+            return False
+
+    def _bake_single_map(self, obj, bake_type, map_name, res, bake_path):
+        """Bake one map into a PNG file."""
+        image = bpy.data.images.new(
+            name=f"{obj.name}_{map_name}",
+            width=res,
+            height=res,
+            alpha=False,
+        )
+        self._setup_bake_target(obj, image)
+
+        bpy.ops.object.select_all(action='DESELECT')
+        obj.select_set(True)
+        bpy.context.view_layer.objects.active = obj
+
+        with bpy.context.temp_override(
+            object=obj, active_object=obj,
+            selected_objects=[obj], selected_editable_objects=[obj],
+        ):
+            bpy.ops.object.bake(type=bake_type)
+
+        filepath = os.path.join(bake_path, f"{obj.name}_{map_name}.png")
+        image.filepath_raw = filepath
+        image.file_format = 'PNG'
+        image.save()
+        print(f"[Qwen4] TextureBaker: baked {map_name} -> {filepath}")
+
+    def _setup_bake_target(self, obj, image):
+        """Ensure *obj* has a material whose active image node is *image*."""
+        if not obj.data.materials:
+            mat = bpy.data.materials.new(name=f"{obj.name}_BakeMat")
+            mat.use_nodes = True
+            obj.data.materials.append(mat)
+        else:
+            mat = obj.data.materials[0]
+            if not mat.use_nodes:
+                mat.use_nodes = True
+
+        nt = mat.node_tree
+        img_node = None
+        for node in nt.nodes:
+            if node.type == 'TEX_IMAGE':
+                img_node = node
+                break
+        if img_node is None:
+            img_node = nt.nodes.new(type='ShaderNodeTexImage')
+        img_node.image = image
+        nt.nodes.active = img_node
+        img_node.select = True
+
+
+# ---------------------------------------------------------------------------
 # Registration
 # ---------------------------------------------------------------------------
 
@@ -584,4 +893,6 @@ CLASSES = (
     Qwen4NodeVisionCritic,
     Qwen4NodeMeshPolish,
     Qwen4NodeBatchExport,
+    Qwen4NodeAutoLOD,
+    Qwen4NodeTextureBaker,
 )
