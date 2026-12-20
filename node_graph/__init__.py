@@ -95,6 +95,10 @@ def _add_qwen4_nodes_to_menu(self, context):
     row = box.row()
     row.operator("node.add_node", text="Physics & Cloth Sim", icon='MOD_CLOTH').type = "Qwen4NodePhysicsSim"
     row.operator("node.add_node", text="Cycles Render & Post-FX", icon='CAMERA_DATA').type = "Qwen4NodeRenderOutput"
+    row = box.row()
+    row.operator("node.add_node", text="Particle & VFX Emitter", icon='PHYSICS').type = "Qwen4NodeVFXParticles"
+    row.operator("node.add_node", text="Surface Scatter (GN)", icon='GROUP').type = "Qwen4NodeSurfaceScatter"
+    row.operator("node.add_node", text="Animation Video Render", icon='RENDER_ANIMATION').type = "Qwen4NodeVideoRender"
 
 
 def register():

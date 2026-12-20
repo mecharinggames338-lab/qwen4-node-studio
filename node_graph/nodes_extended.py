@@ -15,6 +15,9 @@ Nodes:
   Qwen4NodeStudioLightCam  — AI studio lighting rig + target camera
   Qwen4NodePhysicsSim      — cloth / rigid-body / collision simulation
   Qwen4NodeRenderOutput    — Cycles render with glare/bloom post-FX
+  Qwen4NodeVFXParticles    — particle / VFX emitter (sparks, steam, snow)
+  Qwen4NodeSurfaceScatter  — Geometry Nodes surface scattering
+  Qwen4NodeVideoRender     — animation MP4 render + frame preview
 """
 
 import ast
@@ -59,6 +62,45 @@ def _set_output(node, name, value):
     sock = node.outputs.get(name)
     if sock is not None:
         sock.default_value = value
+
+
+def _encode_image_preview(filepath, max_dim=1024):
+    """Downscale *filepath* to <=max_dim and return it as a Base64 PNG string.
+
+    Shared by the render nodes (Cycles Render & Post-FX and Animation Video
+    Render) so a rendered frame can feed an Image Preview node.
+    """
+    if not filepath or not os.path.isfile(filepath):
+        return ""
+    img = None
+    temp_path = None
+    try:
+        img = bpy.data.images.load(filepath, check_existing=False)
+        w, h = img.size
+        if max(w, h) > max_dim:
+            scale = max_dim / max(w, h)
+            img.scale(max(1, round(w * scale)), max(1, round(h * scale)))
+        temp_path = os.path.join(tempfile.gettempdir(),
+                                 "qwen4_render_preview.png")
+        img.filepath_raw = temp_path
+        img.file_format = 'PNG'
+        img.save()
+        with open(temp_path, 'rb') as f:
+            return base64.b64encode(f.read()).decode('ascii')
+    except Exception as e:  # noqa: BLE001
+        print(f"[Qwen4] preview encode failed: {e}")
+        return ""
+    finally:
+        if img is not None:
+            try:
+                bpy.data.images.remove(img)
+            except Exception:  # noqa: BLE001, S110
+                pass
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
 
 
 # ---------------------------------------------------------------------------
@@ -1720,7 +1762,7 @@ class Qwen4NodeRenderOutput(bpy.types.Node):
             with bpy.context.temp_override(scene=scene):
                 bpy.ops.render.render(write_still=True)
 
-            return self._encode_preview(out_path)
+            return _encode_image_preview(out_path)
         finally:
             scene.render.engine = old_engine
             scene.cycles.samples = old_samples
@@ -1792,39 +1834,473 @@ class Qwen4NodeRenderOutput(bpy.types.Node):
         except Exception as e:  # noqa: BLE001
             print(f"[Qwen4] RenderOutput: glare link failed: {e}")
 
-    def _encode_preview(self, filepath, max_dim=1024):
-        """Downscale *filepath* to <=max_dim and return it as Base64 PNG."""
-        if not filepath or not os.path.isfile(filepath):
-            return ""
-        img = None
-        temp_path = None
+
+# ---------------------------------------------------------------------------
+# Particle & VFX Emitter node
+# ---------------------------------------------------------------------------
+
+_VFX_PRESETS = {
+    'SPARKS': {'normal_factor': 5.0, 'gravity': 1.0, 'lifetime': 30,
+               'size': 0.02, 'size_random': 0.6},
+    'STEAM': {'normal_factor': 0.8, 'gravity': -0.4, 'lifetime': 90,
+              'size': 0.18, 'size_random': 0.7},
+    'FALLING': {'normal_factor': 0.4, 'gravity': 1.0, 'lifetime': 120,
+                'size': 0.05, 'size_random': 0.4},
+}
+
+
+class Qwen4NodeVFXParticles(bpy.types.Node):
+    """Emit a stylised particle effect (sparks, steam or falling drops).
+
+    Adds a particle system to the target, creates a small smooth-shaded
+    icosphere as the render instance and configures NEWTON physics with a
+    per-preset spread speed, gravity (negative for steam) and lifetime.
+    Pure bpy work, so it runs synchronously.
+    """
+    bl_idname = "Qwen4NodeVFXParticles"
+    bl_label = "Particle & VFX Emitter"
+    bl_width_default = 300
+    bl_icon = 'PHYSICS'
+
+    vfx_type: bpy.props.EnumProperty(
+        name="Effect",
+        description="Particle effect preset",
+        items=[
+            ('SPARKS', "Sparks / Splash",
+             "Fast outward sparks with positive gravity"),
+            ('STEAM', "Cold Steam / Smoke",
+             "Slow drifting steam with negative gravity"),
+            ('FALLING', "Falling Drops / Snow",
+             "Gentle falling drops or snow"),
+        ],
+        default='SPARKS',
+    )
+    particle_count: bpy.props.IntProperty(
+        name="Count",
+        description="Number of particles",
+        default=200,
+        min=10,
+        max=5000,
+    )
+    frame_start: bpy.props.IntProperty(
+        name="Frame Start",
+        description="First emission frame",
+        default=1,
+    )
+    frame_end: bpy.props.IntProperty(
+        name="Frame End",
+        description="Last emission frame",
+        default=60,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 300
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["object"], "Target")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "vfx_type", text="")
+        layout.prop(self, "particle_count", text="Count")
+        row = layout.row()
+        row.prop(self, "frame_start", text="Start")
+        row.prop(self, "frame_end", text="End")
+
+    def execute(self):
+        target = _get_socket_value(self.inputs.get("Target"))
+        if target is None:
+            target = bpy.context.active_object
+        if target is None or target.type != 'MESH':
+            _set_output(self, "Target", None)
+            return
         try:
-            img = bpy.data.images.load(filepath, check_existing=False)
-            w, h = img.size
-            if max(w, h) > max_dim:
-                scale = max_dim / max(w, h)
-                img.scale(max(1, round(w * scale)), max(1, round(h * scale)))
-            temp_path = os.path.join(tempfile.gettempdir(),
-                                     "qwen4_render_preview.png")
-            img.filepath_raw = temp_path
-            img.file_format = 'PNG'
-            img.save()
-            with open(temp_path, 'rb') as f:
-                return base64.b64encode(f.read()).decode('ascii')
+            self._apply_vfx(target)
         except Exception as e:  # noqa: BLE001
-            print(f"[Qwen4] RenderOutput: preview encode failed: {e}")
-            return ""
+            print(f"[Qwen4] VFXParticles error: {e}")
+        _set_output(self, "Target", target)
+
+    def _apply_vfx(self, obj):
+        preset = _VFX_PRESETS.get(self.vfx_type, _VFX_PRESETS['SPARKS'])
+
+        # Remove a previous Qwen4 particle system to avoid duplicates.
+        for mod in list(obj.modifiers):
+            if mod.name.startswith("Qwen4_VFX"):
+                obj.modifiers.remove(mod)
+
+        inst = self._ensure_instance()
+
+        mod = obj.modifiers.new(name="Qwen4_VFX", type='PARTICLE_SYSTEM')
+        settings = mod.particle_system.settings
+        settings.name = "Qwen4_VFX_Settings"
+        settings.count = self.particle_count
+        settings.frame_start = self.frame_start
+        settings.frame_end = self.frame_end
+        settings.lifetime = preset['lifetime']
+        settings.lifetime_random = 0.2
+        settings.emit_from = 'FACE'
+        settings.physics_type = 'NEWTON'
+        settings.normal_factor = preset['normal_factor']
+        settings.effector_weights.gravity = preset['gravity']
+        settings.render_type = 'OBJECT'
+        settings.instance_object = inst
+        settings.particle_size = preset['size']
+        settings.size_random = preset['size_random']
+        settings.use_rotations = True
+        settings.rotation_factor_random = 0.5
+        if self.vfx_type == 'STEAM':
+            settings.brownian_factor = 0.3
+
+    def _ensure_instance(self):
+        """Create (or reuse) the hidden smooth icosphere used as instance."""
+        name = "Qwen4_VFX_Instance"
+        inst = bpy.data.objects.get(name)
+        if inst is None:
+            mesh = bpy.data.meshes.new(name)
+            bm = bmesh.new()
+            bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)
+            bm.to_mesh(mesh)
+            bm.free()
+            if hasattr(mesh, "shade_smooth"):
+                mesh.shade_smooth()
+            inst = bpy.data.objects.new(name, mesh)
+            bpy.context.scene.collection.objects.link(inst)
+        inst.scale = (1.0, 1.0, 1.0)
+        inst.hide_render = True
+        inst.hide_viewport = True
+        return inst
+
+
+# ---------------------------------------------------------------------------
+# Surface Scatter (GN) node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeSurfaceScatter(bpy.types.Node):
+    """Scatter instances of one object over another object's surface.
+
+    Builds a Geometry Nodes modifier (Blender 5.1 ``interface.new_socket``
+    API) that distributes Poisson-disk points on the surface, instances the
+    object given on the ``Instance`` input with a random scale / Z-rotation
+    and joins the result back with the original surface. Pure bpy work.
+    """
+    bl_idname = "Qwen4NodeSurfaceScatter"
+    bl_label = "Surface Scatter (GN)"
+    bl_width_default = 300
+    bl_icon = 'GROUP'
+
+    density: bpy.props.FloatProperty(
+        name="Density",
+        description="Point density on the surface",
+        default=15.0,
+        min=0.1,
+        max=500.0,
+    )
+    min_scale: bpy.props.FloatProperty(
+        name="Min Scale",
+        description="Minimum instance scale",
+        default=0.7,
+        min=0.05,
+        max=5.0,
+    )
+    max_scale: bpy.props.FloatProperty(
+        name="Max Scale",
+        description="Maximum instance scale",
+        default=1.3,
+        min=0.05,
+        max=5.0,
+    )
+    seed: bpy.props.IntProperty(
+        name="Seed",
+        description="Random seed",
+        default=42,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 300
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
+        self.inputs.new(SOCKET_TYPES["object"], "Surface")
+        self.inputs.new(SOCKET_TYPES["object"], "Instance")
+        self.outputs.new(SOCKET_TYPES["object"], "Surface")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "density", text="Density")
+        row = layout.row()
+        row.prop(self, "min_scale", text="Min")
+        row.prop(self, "max_scale", text="Max")
+        layout.prop(self, "seed", text="Seed")
+
+    def execute(self):
+        surface = _get_socket_value(self.inputs.get("Surface"))
+        if surface is None:
+            surface = bpy.context.active_object
+        inst_obj = _get_socket_value(self.inputs.get("Instance"))
+        if inst_obj is None:
+            inst_obj = self._ensure_default_instance()
+        if surface is None or surface.type != 'MESH':
+            _set_output(self, "Surface", None)
+            return
+        try:
+            self._build_scatter(surface, inst_obj)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] SurfaceScatter error: {e}")
+        _set_output(self, "Surface", surface)
+
+    def _ensure_default_instance(self):
+        """Fallback instance (a small cube) when no Instance is linked."""
+        name = "Qwen4_Scatter_Instance"
+        inst = bpy.data.objects.get(name)
+        if inst is None:
+            mesh = bpy.data.meshes.new(name)
+            bm = bmesh.new()
+            bmesh.ops.create_cube(bm, size=0.2)
+            bm.to_mesh(mesh)
+            bm.free()
+            inst = bpy.data.objects.new(name, mesh)
+            bpy.context.scene.collection.objects.link(inst)
+        inst.hide_render = True
+        inst.hide_viewport = True
+        return inst
+
+    def _build_scatter(self, surface, inst_obj):
+        # Remove a previous Qwen4 scatter modifier / node group.
+        for mod in list(surface.modifiers):
+            if mod.name.startswith("Qwen4_Scatter"):
+                surface.modifiers.remove(mod)
+        for ng in list(bpy.data.node_groups):
+            if ng.name.startswith("Qwen4_SurfaceScatter"):
+                bpy.data.node_groups.remove(ng)
+
+        ng = bpy.data.node_groups.new(
+            name="Qwen4_SurfaceScatter", type='GeometryNodeTree')
+        ng.interface.new_socket(name="Geometry", in_out='INPUT',
+                                socket_type='NodeSocketGeometry')
+        ng.interface.new_socket(name="Geometry", in_out='OUTPUT',
+                                socket_type='NodeSocketGeometry')
+
+        nodes = ng.nodes
+        links = ng.links
+
+        group_in = nodes.new('NodeGroupInput')
+        group_in.location = (-700, 0)
+        group_out = nodes.new('NodeGroupOutput')
+        group_out.location = (600, 0)
+
+        dist = nodes.new('GeometryNodeDistributePointsOnFaces')
+        dist.location = (-450, 0)
+        dist.distribute_method = 'POISSON'
+        dist.inputs['Distance Min'].default_value = 0.1
+        dist.inputs['Density Max'].default_value = self.density
+        dist.inputs['Seed'].default_value = self.seed
+
+        obj_info = nodes.new('GeometryNodeObjectInfo')
+        obj_info.location = (-450, -250)
+        obj_info.inputs['Object'].default_value = inst_obj
+
+        inst_pts = nodes.new('GeometryNodeInstanceOnPoints')
+        inst_pts.location = (-100, 0)
+
+        # Random uniform scale -> Combine XYZ -> Scale.
+        rand_scale = nodes.new('FunctionNodeRandomValue')
+        rand_scale.location = (-450, -450)
+        rand_scale.data_type = 'FLOAT'
+        rand_scale.inputs['Min'].default_value = self.min_scale
+        rand_scale.inputs['Max'].default_value = self.max_scale
+        rand_scale.inputs['Seed'].default_value = self.seed
+        scale_xyz = nodes.new('ShaderNodeCombineXYZ')
+        scale_xyz.location = (-250, -450)
+        links.new(rand_scale.outputs['Value'], scale_xyz.inputs['X'])
+        links.new(rand_scale.outputs['Value'], scale_xyz.inputs['Y'])
+        links.new(rand_scale.outputs['Value'], scale_xyz.inputs['Z'])
+
+        # Random Z rotation -> Combine XYZ -> Rotation.
+        rand_rot = nodes.new('FunctionNodeRandomValue')
+        rand_rot.location = (-450, -650)
+        rand_rot.data_type = 'FLOAT'
+        rand_rot.inputs['Min'].default_value = 0.0
+        rand_rot.inputs['Max'].default_value = 6.28318
+        rand_rot.inputs['Seed'].default_value = self.seed + 1
+        rot_xyz = nodes.new('ShaderNodeCombineXYZ')
+        rot_xyz.location = (-250, -650)
+        links.new(rand_rot.outputs['Value'], rot_xyz.inputs['Z'])
+
+        join = nodes.new('GeometryNodeJoinGeometry')
+        join.location = (300, 0)
+
+        links.new(group_in.outputs['Geometry'], dist.inputs['Mesh'])
+        links.new(dist.outputs['Points'], inst_pts.inputs['Points'])
+        links.new(obj_info.outputs['Geometry'], inst_pts.inputs['Instance'])
+        links.new(scale_xyz.outputs['Vector'], inst_pts.inputs['Scale'])
+        links.new(rot_xyz.outputs['Vector'], inst_pts.inputs['Rotation'])
+
+        # Keep the original surface and add the instances on top. Join
+        # Geometry has a single (multi-data) input in Blender 5.1, so the
+        # two geometries are linked sequentially into that one socket.
+        links.new(group_in.outputs['Geometry'], join.inputs['Geometry'])
+        links.new(inst_pts.outputs['Instances'], join.inputs['Geometry'])
+        links.new(join.outputs['Geometry'], group_out.inputs['Geometry'])
+
+        mod = surface.modifiers.new(name="Qwen4_Scatter", type='NODES')
+        mod.node_group = ng
+
+
+# ---------------------------------------------------------------------------
+# Animation Video Render node
+# ---------------------------------------------------------------------------
+
+class Qwen4NodeVideoRender(bpy.types.Node):
+    """Render the animation to an MP4 and emit a Base64 frame preview.
+
+    Configures FFMPEG (MPEG4 / H264) output, renders the animation into
+    *output_dir*, renames the result to ``qwen4_anim.mp4`` and renders the
+    current frame as a PNG whose Base64 payload feeds an Image Preview node.
+    Render settings are restored in a ``finally`` block.
+    """
+    bl_idname = "Qwen4NodeVideoRender"
+    bl_label = "Animation Video Render"
+    bl_width_default = 300
+    bl_icon = 'RENDER_ANIMATION'
+
+    output_dir: bpy.props.StringProperty(
+        name="Output Directory",
+        description="Directory for the rendered video",
+        default="//renders",
+        subtype='DIR_PATH',
+    )
+    engine: bpy.props.EnumProperty(
+        name="Engine",
+        description="Render engine",
+        items=[
+            ('BLENDER_EEVEE', "EEVEE (Быстро)",
+             "Fast real-time EEVEE render"),
+            ('CYCLES', "Cycles GPU",
+             "Path-traced Cycles render on the GPU"),
+        ],
+        default='BLENDER_EEVEE',
+    )
+    samples: bpy.props.IntProperty(
+        name="Samples",
+        description="Cycles render samples",
+        default=32,
+        min=8,
+        max=256,
+    )
+
+    @classmethod
+    def poll(cls, ntree):
+        return ntree.bl_idname == "Qwen4NodeTree"
+
+    def init(self, context):
+        self.width = 300
+        self.use_custom_color = True
+        self.color = (0.18, 0.36, 0.28)
+        self.inputs.new(SOCKET_TYPES["object"], "Target")
+        self.outputs.new(SOCKET_TYPES["image"], "PreviewImage")
+
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "output_dir", text="")
+        layout.prop(self, "engine", text="")
+        layout.prop(self, "samples", text="Samples")
+
+    def execute(self):
+        scene = bpy.context.scene
+        try:
+            preview_b64 = self._render_animation(scene)
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4] VideoRender error: {e}")
+            preview_b64 = ""
+        _set_output(self, "PreviewImage", preview_b64)
+
+    def _apply_engine(self, scene):
+        """Set the render engine, tolerating EEVEE identifier changes."""
+        try:
+            scene.render.engine = self.engine
+            return
+        except TypeError:
+            pass
+        if self.engine == 'BLENDER_EEVEE':
+            try:
+                scene.render.engine = 'BLENDER_EEVEE_NEXT'
+                print("[Qwen4] VideoRender: using BLENDER_EEVEE_NEXT")
+                return
+            except TypeError:
+                pass
+        print(f"[Qwen4] VideoRender: engine '{self.engine}' unavailable")
+
+    def _render_animation(self, scene):
+        old_engine = scene.render.engine
+        old_filepath = scene.render.filepath
+        old_media_type = scene.render.image_settings.media_type
+        old_format = scene.render.image_settings.file_format
+        old_ff_format = scene.render.ffmpeg.format
+        old_ff_codec = scene.render.ffmpeg.codec
+        old_samples = getattr(scene.cycles, 'samples', 32)
+        old_device = getattr(scene.cycles, 'device', 'CPU')
+
+        try:
+            self._apply_engine(scene)
+            if scene.render.engine == 'CYCLES':
+                scene.cycles.samples = self.samples
+                scene.cycles.use_denoising = True
+                try:
+                    scene.cycles.denoiser = 'OPENIMAGEDENOISE'
+                except (TypeError, AttributeError):
+                    pass
+                _enable_cycles_gpu(scene)
+
+            out_dir = bpy.path.abspath(self.output_dir)
+            os.makedirs(out_dir, exist_ok=True)
+
+            # Blender 5.1 gates the FFMPEG container behind media_type.
+            scene.render.image_settings.media_type = 'VIDEO'
+            scene.render.image_settings.file_format = 'FFMPEG'
+            scene.render.ffmpeg.format = 'MPEG4'
+            scene.render.ffmpeg.codec = 'H264'
+            scene.render.filepath = os.path.join(out_dir, "qwen4_anim")
+
+            with bpy.context.temp_override(scene=scene):
+                bpy.ops.render.render(animation=True)
+
+            self._normalize_mp4_name(out_dir)
+
+            # Render the current frame as a PNG preview.
+            scene.render.image_settings.media_type = 'IMAGE'
+            scene.render.image_settings.file_format = 'PNG'
+            preview_path = os.path.join(out_dir, "qwen4_anim_preview.png")
+            scene.render.filepath = preview_path
+            with bpy.context.temp_override(scene=scene):
+                bpy.ops.render.render(write_still=True)
+            return _encode_image_preview(preview_path)
         finally:
-            if img is not None:
-                try:
-                    bpy.data.images.remove(img)
-                except Exception:  # noqa: BLE001, S110
-                    pass
-            if temp_path and os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
+            scene.render.engine = old_engine
+            scene.render.filepath = old_filepath
+            scene.render.image_settings.media_type = old_media_type
+            scene.render.image_settings.file_format = old_format
+            scene.render.ffmpeg.format = old_ff_format
+            scene.render.ffmpeg.codec = old_ff_codec
+            scene.cycles.samples = old_samples
+            scene.cycles.device = old_device
+
+    def _normalize_mp4_name(self, out_dir):
+        """Rename Blender's frame-ranged mp4 to qwen4_anim.mp4."""
+        final_path = os.path.join(out_dir, "qwen4_anim.mp4")
+        try:
+            for fname in os.listdir(out_dir):
+                if fname.startswith("qwen4_anim") and fname.endswith(".mp4"):
+                    src = os.path.join(out_dir, fname)
+                    if os.path.abspath(src) != os.path.abspath(final_path):
+                        os.replace(src, final_path)
+                    break
+        except OSError as e:
+            print(f"[Qwen4] VideoRender: mp4 rename failed: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -1848,4 +2324,7 @@ CLASSES = (
     Qwen4NodeStudioLightCam,
     Qwen4NodePhysicsSim,
     Qwen4NodeRenderOutput,
+    Qwen4NodeVFXParticles,
+    Qwen4NodeSurfaceScatter,
+    Qwen4NodeVideoRender,
 )

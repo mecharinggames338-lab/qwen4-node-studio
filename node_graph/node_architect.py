@@ -9,7 +9,7 @@ import urllib.request
 import bpy
 
 _NODE_CATALOGUE = """\
-NODE TYPES (25):
+NODE TYPES (28):
 1. Qwen4NodePrompt - Out:[0]"Prompt"(str) Props:prompt_text(str)
 2. Qwen4NodeSceneContext - Out:[0]"Context"(str) Props:include_selected(bool)
 3. Qwen4NodeViewportVision - Out:[0]"Image"(str) Props:resolution_pct(int)
@@ -35,6 +35,9 @@ NODE TYPES (25):
 23. Qwen4NodeStudioLightCam - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:api_url(str),model_name(str). Generates a Blender 5.1 bpy script via LLM that builds a 3-point Area-light rig (Key/Fill/Rim with colour temperature and wattage), configures the World background and creates a 'Qwen4_Camera' aimed at the target centre with focal length and Depth of Field.
 24. Qwen4NodePhysicsSim - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:sim_type(enum:CLOTH,RIGID_ACTIVE,COLLISION),target_frame(int,min=1,max=250,default=40),apply_to_mesh(bool,default=True). Adds a cloth / rigid-body / collision modifier to the target, scrubs the timeline to target_frame and bakes the deformation into the mesh.
 25. Qwen4NodeRenderOutput - In:[0]"Target"(obj) Out:[0]"Image"(str) Props:output_dir(str,DIR_PATH),samples(int,min=8,max=512,default=64),add_bloom(bool,default=True). Renders the frame with Cycles (GPU, OpenImageDenoise), optionally adds a FOG_GLOW Glare node for bloom, saves a PNG and emits it as Base64 for an Image Preview node.
+26. Qwen4NodeVFXParticles - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:vfx_type(enum:SPARKS,STEAM,FALLING),particle_count(int,min=10,max=5000,default=200),frame_start(int,default=1),frame_end(int,default=60). Adds a particle system to the target with a smooth icosphere instance, NEWTON physics, per-preset spread speed, gravity (negative for steam) and lifetime.
+27. Qwen4NodeSurfaceScatter - In:[0]"Surface"(obj),[1]"Instance"(obj) Out:[0]"Surface"(obj) Props:density(float,min=0.1,max=500,default=15),min_scale(float,default=0.7),max_scale(float,default=1.3),seed(int,default=42). Builds a Geometry Nodes modifier that distributes Poisson points on the surface, instances the object with random scale/Z-rotation and joins it back with the original surface.
+28. Qwen4NodeVideoRender - In:[0]"Target"(obj) Out:[0]"PreviewImage"(str) Props:output_dir(str,DIR_PATH),engine(enum:BLENDER_EEVEE,CYCLES),samples(int,min=8,max=256,default=32). Renders the animation to FFMPEG MPEG4/H264 (qwen4_anim.mp4) and emits the current frame as a Base64 PNG preview for an Image Preview node.
 """
 
 _SYSTEM_PROMPT = (
@@ -42,11 +45,12 @@ _SYSTEM_PROMPT = (
     "Design a node graph using ONLY the node types listed below. "
     "\n\n" + _NODE_CATALOGUE + "\n\n"
     "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
-    "Rules: unique int ids from 0, type=one of 25 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
+    "Rules: unique int ids from 0, type=one of 28 bl_idnames, location=[x,y], props optional, links connect socket names by id. "
     "Use Qwen4NodeReferenceImage to feed a reference image into Qwen4NodeLLM or Qwen4NodeGeoNodes; use Qwen4NodeAutoLOD and Qwen4NodeTextureBaker in the mesh pipeline. "
     "Use Qwen4NodeMultiViewVision to capture 4 angles of an object for vision analysis; use Qwen4NodeVariantLoop to generate batch object variants; use Qwen4NodeAnimator for keyframe animation generation. "
     "Use Qwen4NodeImagePreview to visually inspect a Base64 image inside the graph; use Qwen4NodeIterativeRefiner to run a vision-guided 360-degree refine loop on a target object. "
     "Use Qwen4NodeStudioLightCam to set up 3-point lighting and a target camera; use Qwen4NodePhysicsSim to add cloth/rigid-body simulation; use Qwen4NodeRenderOutput to render a Cycles frame with bloom and feed it into Qwen4NodeImagePreview. "
+    "Use Qwen4NodeVFXParticles to emit sparks/steam/snow; use Qwen4NodeSurfaceScatter to instance objects over a surface with Geometry Nodes; use Qwen4NodeVideoRender to render an MP4 animation and preview a frame. "
     "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
 )
 
