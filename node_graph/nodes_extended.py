@@ -1,4 +1,4 @@
-﻿# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Qwen4 Comfy & Node Studio — Extended nodes.
 
@@ -13,11 +13,13 @@ Nodes:
   Qwen4NodeBatchExport     — batch export to FBX/GLB
 """
 
-import bpy
 import os
+import urllib.error
 
+import bpy
+
+from .llm_client import generate_code, store_code_for_transfer
 from .sockets import SOCKET_TYPES
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -37,6 +39,76 @@ def _set_output(node, name, value):
     sock = node.outputs.get(name)
     if sock is not None:
         sock.default_value = value
+
+
+# ---------------------------------------------------------------------------
+# Specialized LLM builder nodes (GeoNodes / Shader PBR / Auto-Rig)
+# ---------------------------------------------------------------------------
+
+_GEONODES_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 Geometry Nodes expert. "
+    "Generate a complete Python script that creates a Geometry Nodes modifier "
+    "and applies it to the target object. "
+    "CRITICAL: Use ONLY ng.interface.new_socket(name=..., in_out='INPUT'|'OUTPUT', "
+    "socket_type=...). NEVER use ng.inputs.new() or ng.outputs.new(). "
+    "Use bpy.context.temp_override() for context overrides. "
+    "All bpy operations must run at the top level of the script - do NOT wrap "
+    "the main logic in a function or an `if __name__ == '__main__':` guard. "
+    "Do NOT use viewport/UI operators. Only use data-API operations. "
+    "Do NOT delete existing objects. "
+    "Return ONLY the Python code, no explanations."
+)
+
+_SHADER_PBR_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 Shader Nodes expert. "
+    "Generate a complete Python script that creates a procedural PBR shader "
+    "(a node tree with a Principled BSDF and any needed texture nodes) and "
+    "assigns it as a new material to the target object. "
+    "Use ng.interface.new_socket() for the shader node tree, never ng.inputs.new(). "
+    "Use bpy.context.temp_override() for context overrides. "
+    "All bpy operations must run at the top level of the script. "
+    "Do NOT use viewport/UI operators. Only use data-API operations. "
+    "Do NOT delete existing materials. "
+    "Return ONLY the Python code, no explanations."
+)
+
+_AUTORIG_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 rigging expert. "
+    "Generate a complete Python script that creates an armature with bones and "
+    "skins the target mesh object to it (vertex groups + an Armature modifier). "
+    "Use the data-API: bpy.data.armatures.new(), edit_bones.new(), "
+    "obj.vertex_groups.new(), and an ARMATURE modifier. "
+    "Use bpy.context.temp_override() for context overrides. "
+    "All bpy operations must run at the top level of the script. "
+    "Do NOT use viewport/UI operators. Only use data-API operations. "
+    "Do NOT delete existing objects. "
+    "Return ONLY the Python code, no explanations."
+)
+
+
+def _run_llm_builder(node, system_prompt, prompt, context_data, target):
+    """Call the LLM for a specialized builder node and store the code.
+
+    Stores the generated code in the shared ``Qwen4 LLM Code Transfer``
+    datablock (via ``store_code_for_transfer``) so downstream nodes receive
+    it without the 1023-char socket truncation.
+    """
+    node.last_error = ""
+    user_content = f"Create: {prompt}" if prompt else "Create a default result."
+    if context_data:
+        user_content += f"\n\nScene Context:\n{context_data}"
+    if target is not None:
+        user_content += f"\n\nTarget Object: {target.name}"
+    try:
+        code = generate_code(system_prompt, user_content,
+                             node.api_url, node.model_name)
+    except urllib.error.URLError as e:
+        node.last_error = f"Connection error: {e.reason}"
+        code = f"# ERROR: Cannot connect to LLM: {e.reason}\n"
+    except Exception as e:  # noqa: BLE001
+        node.last_error = str(e)
+        code = f"# ERROR: {e}\n"
+    _set_output(node, "Code", store_code_for_transfer(code))
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +198,23 @@ class Qwen4NodeGeoNodes(bpy.types.Node):
     bl_width_default = 300
     bl_icon = 'GEOMETRY_NODES'
 
+    api_url: bpy.props.StringProperty(
+        name="API URL",
+        description="OpenAI-compatible chat completions endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        subtype='NONE',
+    )
+    model_name: bpy.props.StringProperty(
+        name="Model",
+        default="qwen4",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
     @classmethod
     def poll(cls, ntree):
         return ntree.bl_idname == "Qwen4NodeTree"
@@ -139,32 +228,20 @@ class Qwen4NodeGeoNodes(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "api_url", text="URL")
+        layout.prop(self, "model_name", text="Model")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
     def execute(self):
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         context_data = _get_socket_value(self.inputs.get("Context")) or ""
         target = _get_socket_value(self.inputs.get("Target"))
-        
-        # Specialized system prompt for Geometry Nodes
-        system_prompt = (
-            "You are a Blender 5.1 Geometry Nodes expert. "
-            "Generate a complete Python script that creates a Geometry Nodes modifier. "
-            "CRITICAL: Use ONLY ng.interface.new_socket(name=..., in_out='INPUT'|'OUTPUT', socket_type=...). "
-            "NEVER use ng.inputs.new() or ng.outputs.new(). "
-            "Use bpy.context.temp_override() for context overrides. "
-            "The script should create a GeometryNodeTree, add nodes, and apply it as a modifier to the target object. "
-            "Return ONLY the Python code, no explanations."
-        )
-        
-        user_content = f"Create Geometry Nodes for: {prompt}"
-        if context_data:
-            user_content += f"\n\nScene Context:\n{context_data}"
-        if target:
-            user_content += f"\n\nTarget Object: {target.name}"
-        
-        # For now, return a placeholder code
-        # In real implementation, this would call the LLM API
-        code = f"# Geometry Nodes code for: {prompt}\n# Target: {target.name if target else 'None'}\n"
-        _set_output(self, "Code", code)
+        _run_llm_builder(self, _GEONODES_SYSTEM_PROMPT,
+                         prompt, context_data, target)
 
 
 # ---------------------------------------------------------------------------
@@ -178,6 +255,23 @@ class Qwen4NodeShaderPBR(bpy.types.Node):
     bl_width_default = 300
     bl_icon = 'NODE_MATERIAL'
 
+    api_url: bpy.props.StringProperty(
+        name="API URL",
+        description="OpenAI-compatible chat completions endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        subtype='NONE',
+    )
+    model_name: bpy.props.StringProperty(
+        name="Model",
+        default="qwen4",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
     @classmethod
     def poll(cls, ntree):
         return ntree.bl_idname == "Qwen4NodeTree"
@@ -190,14 +284,19 @@ class Qwen4NodeShaderPBR(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "api_url", text="URL")
+        layout.prop(self, "model_name", text="Model")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
     def execute(self):
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         target = _get_socket_value(self.inputs.get("Target"))
-        
-        # For now, return a placeholder code
-        # In real implementation, this would call the LLM API
-        code = f"# PBR shader code for: {prompt}\n# Target: {target.name if target else 'None'}\n"
-        _set_output(self, "Code", code)
+        _run_llm_builder(self, _SHADER_PBR_SYSTEM_PROMPT,
+                         prompt, "", target)
 
 
 # ---------------------------------------------------------------------------
@@ -211,6 +310,23 @@ class Qwen4NodeAutoRig(bpy.types.Node):
     bl_width_default = 300
     bl_icon = 'ARMATURE_DATA'
 
+    api_url: bpy.props.StringProperty(
+        name="API URL",
+        description="OpenAI-compatible chat completions endpoint",
+        default="http://127.0.0.1:8080/v1/chat/completions",
+        subtype='NONE',
+    )
+    model_name: bpy.props.StringProperty(
+        name="Model",
+        default="qwen4",
+        subtype='NONE',
+    )
+    last_error: bpy.props.StringProperty(
+        name="Last Error",
+        default="",
+        subtype='NONE',
+    )
+
     @classmethod
     def poll(cls, ntree):
         return ntree.bl_idname == "Qwen4NodeTree"
@@ -223,14 +339,19 @@ class Qwen4NodeAutoRig(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
+    def draw_buttons(self, context, layout):
+        layout.prop(self, "api_url", text="URL")
+        layout.prop(self, "model_name", text="Model")
+        if self.last_error:
+            box = layout.box()
+            box.label(text="Error:", icon='ERROR')
+            box.label(text=self.last_error[:120])
+
     def execute(self):
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         target = _get_socket_value(self.inputs.get("Target"))
-        
-        # For now, return a placeholder code
-        # In real implementation, this would call the LLM API
-        code = f"# Auto-rig code for: {prompt}\n# Target: {target.name if target else 'None'}\n"
-        _set_output(self, "Code", code)
+        _run_llm_builder(self, _AUTORIG_SYSTEM_PROMPT,
+                         prompt, "", target)
 
 
 # ---------------------------------------------------------------------------

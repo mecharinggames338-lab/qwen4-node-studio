@@ -7,11 +7,19 @@ Nodes:
   Qwen4NodeGameDevPrep— Smart UV, normals, Color ID, UCX_ collision
 """
 
+import ast
 import traceback
 
 import bmesh
 import bpy
 
+from .llm_client import (
+    generate_code,
+    last_error_line,
+    resolve_code_reference,
+    store_code_for_transfer,
+    write_error_log,
+)
 from .sockets import SOCKET_TYPES
 
 # ---------------------------------------------------------------------------
@@ -32,6 +40,78 @@ def _set_output(node, name, value):
     sock = node.outputs.get(name)
     if sock is not None:
         sock.default_value = value
+
+
+def _clean_code(code: str) -> str:
+    """Extract Python code from an LLM response.
+
+    Handles markdown code fences (```python ... ```). If fences are present,
+    only the lines inside them are kept (text before/after is dropped).
+    If no fences are present, the original text is returned with stray
+    fence markers removed.
+    """
+    lines = code.split('\n')
+    block_lines = []
+    in_block = False
+    found_block = False
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('```'):
+            found_block = True
+            in_block = not in_block
+            continue
+        if in_block:
+            block_lines.append(line)
+
+    if found_block and block_lines:
+        return '\n'.join(block_lines).strip()
+
+    # No code fences — use everything except stray fence markers
+    return '\n'.join(
+        line for line in lines if not line.strip().startswith('```')
+    ).strip()
+
+
+def _contains_call_outside_defs(stmt):
+    """True if *stmt* contains a Call outside function/class/lambda bodies."""
+    stack = [stmt]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef,
+                             ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Call):
+            return True
+        stack.extend(ast.iter_child_nodes(node))
+    return False
+
+
+def _analyze_code(code: str):
+    """Parse *code* with ast.
+
+    Returns (function_names, has_top_level_call) where function_names are
+    top-level function definitions and has_top_level_call indicates whether
+    the code invokes anything at the top level (including inside
+    ``if __name__ == '__main__':`` guards).
+    """
+    try:
+        parsed = ast.parse(code)
+    except SyntaxError:
+        # Cannot analyse — assume the code calls something at top level
+        return [], True
+
+    func_names = []
+    has_call = False
+    for stmt in parsed.body:
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            func_names.append(stmt.name)
+            continue
+        if isinstance(stmt, ast.ClassDef):
+            continue
+        if _contains_call_outside_defs(stmt):
+            has_call = True
+    return func_names, has_call
 
 
 # ---------------------------------------------------------------------------
@@ -84,31 +164,107 @@ class Qwen4NodeExecCode(bpy.types.Node):
             box = layout.box()
             box.label(text="Error:", icon='ERROR')
             box.label(text=self.last_error[:200])
+            box.label(text="Full traceback: Qwen4_Last_Error.log", icon='INFO')
         if self.attempts_used > 0:
             layout.label(text=f"Attempts: {self.attempts_used}/{self.max_retries}")
 
     def _try_execute(self, code: str):
         """Attempt to execute code. Returns (success, error_message)."""
+        cleaned = _clean_code(code)
+        if not cleaned:
+            return False, "Empty code after cleaning"
+
+        func_names, has_top_level_call = _analyze_code(cleaned)
+        print(f"[Qwen4 ExecCode] AST analysis: functions={func_names}, "
+              f"top-level call={has_top_level_call}")
+
+        # __name__ = "__main__" so that `if __name__ == "__main__":` guards fire
         namespace = {
             "bpy": bpy,
             "bmesh": bmesh,
-            "__name__": "__qwen4_exec__",
+            "__name__": "__main__",
         }
+        objects_before = {obj.name for obj in bpy.data.objects}
+
         try:
-            exec(code, namespace)
-            return True, ""
-        except Exception:
-            tb = traceback.format_exc()
-            return False, tb
+            exec(cleaned, namespace)  # noqa: S102
+        except Exception:  # noqa: BLE001
+            return False, traceback.format_exc()
+
+        new_objects = [obj.name for obj in bpy.data.objects
+                       if obj.name not in objects_before]
+        print(f"[Qwen4 ExecCode] Objects created by exec: {new_objects or 'none'}")
+
+        # Safety net: the LLM sometimes defines a function but never calls it
+        # (no top-level call and no __main__ guard). Auto-call it so the
+        # scene actually gets modified.
+        if not new_objects and func_names and not has_top_level_call:
+            print(f"[Qwen4 ExecCode] No objects created and functions "
+                  f"{func_names} never called — auto-calling...")
+            for fname in func_names:
+                func = namespace.get(fname)
+                if not callable(func):
+                    continue
+                try:
+                    func()
+                    print(f"[Qwen4 ExecCode] ✓ Auto-called {fname}()")
+                except Exception:  # noqa: BLE001
+                    print(f"[Qwen4 ExecCode] ✗ Auto-call {fname}() failed:\n"
+                          f"{traceback.format_exc()}")
+            new_objects = [obj.name for obj in bpy.data.objects
+                           if obj.name not in objects_before]
+            print(f"[Qwen4 ExecCode] Objects after auto-call: "
+                  f"{new_objects or 'none'}")
+
+        return True, ""
+
+    def _request_llm_fix(self, code: str, error_msg: str):
+        """Ask the LLM to fix broken code. Returns fixed code or None.
+
+        Sends the failing script plus its Traceback back to the local
+        Basalt endpoint (model ``qwen4``) and returns the corrected code.
+        """
+        system_prompt = (
+            "You are a Blender 5.1 Python scripting expert. "
+            "A script you generated failed to execute. "
+            "Fix the error and return the COMPLETE corrected script. "
+            "Use ONLY Blender 5.1 API. Do NOT use mesh.use_auto_smooth or "
+            "mesh.calc_normals_split(). Use ng.interface.new_socket() for "
+            "Geometry Nodes, never ng.inputs.new(). "
+            "Use bpy.context.temp_override() for context. "
+            "All bpy operations must run at the top level of the script. "
+            "Return ONLY the Python code, no explanations."
+        )
+        user_content = (
+            "The following Python script failed to execute in Blender.\n\n"
+            f"```python\n{code}\n```\n\n"
+            f"It raised this error:\n{error_msg}\n\n"
+            "Fix the script so it runs without errors. "
+            "Return ONLY the corrected Python code."
+        )
+        try:
+            fixed = generate_code(system_prompt, user_content)
+            cleaned = _clean_code(fixed)
+            print(f"[Qwen4 ExecCode] LLM returned fix: {len(cleaned)} characters")
+            return cleaned
+        except Exception as e:  # noqa: BLE001
+            print(f"[Qwen4 ExecCode] LLM fix request failed: {e}")
+            return None
 
     def execute(self):
         code = _get_socket_value(self.inputs.get("Code"))
+        code = resolve_code_reference(code)
         self.last_error = ""
         self.attempts_used = 0
+
+        print(f"[Qwen4 ExecCode] Received code: {len(code) if code else 0} characters")
+        print(f"[Qwen4 ExecCode] Full code:\n{code}")
+        print(f"[Qwen4 ExecCode] {'='*60}")
 
         if not code or code.startswith("# ERROR"):
             _set_output(self, "Result", "")
             _set_output(self, "Log", "No valid code to execute.")
+            print("[Qwen4 ExecCode] No valid code to execute")
             return
 
         # Save to text editor
@@ -119,26 +275,42 @@ class Qwen4NodeExecCode(bpy.types.Node):
                 text_block = bpy.data.texts.new(text_name)
             text_block.clear()
             text_block.write(code)
+            print(f"[Qwen4 ExecCode] Saved code to text editor: {text_name}")
 
-        # Execute with retry
+        # Execute with retry + LLM self-correction
+        current_code = code
         success = False
         error_msg = ""
         for attempt in range(1, self.max_retries + 1):
             self.attempts_used = attempt
-            success, error_msg = self._try_execute(code)
+            print(f"[Qwen4 ExecCode] Attempt {attempt}/{self.max_retries}...")
+            success, error_msg = self._try_execute(current_code)
             if success:
+                print(f"[Qwen4 ExecCode] Execution successful on attempt {attempt}")
                 break
-            # On retry, we could modify the code (e.g., append error context)
-            # For now, just retry the same code
-            print(f"[Qwen4] ExecCode attempt {attempt}/{self.max_retries} failed: {error_msg[:200]}")
+            print(f"[Qwen4 ExecCode] Attempt {attempt}/{self.max_retries} failed: "
+                  f"{last_error_line(error_msg)}")
+            # Self-correction: send the Traceback back to the LLM for a fix
+            if attempt < self.max_retries:
+                fixed = self._request_llm_fix(current_code, error_msg)
+                if fixed:
+                    # Overwrite the shared transfer datablock with the fix
+                    store_code_for_transfer(fixed)
+                    current_code = fixed
+                else:
+                    print("[Qwen4 ExecCode] LLM fix unavailable - stopping retries")
+                    break
 
         if success:
             _set_output(self, "Result", "SUCCESS")
             _set_output(self, "Log", f"Code executed successfully in {self.attempts_used} attempt(s).")
         else:
-            self.last_error = error_msg[:500]
+            # Full traceback -> Qwen4_Last_Error.log; UI shows the last line
+            write_error_log(error_msg)
+            self.last_error = last_error_line(error_msg)
             _set_output(self, "Result", "FAILED")
             _set_output(self, "Log", error_msg)
+            print("[Qwen4 ExecCode] All attempts failed")
 
 
 # ---------------------------------------------------------------------------
@@ -286,7 +458,7 @@ class Qwen4NodeGameDevPrep(bpy.types.Node):
                 self._create_collision(target_obj)
                 results.append("UCX_ collision created")
             _set_output(self, "Result", "; ".join(results))
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             self.last_error = traceback.format_exc()[:500]
             _set_output(self, "Result", f"ERROR: {e}")
 

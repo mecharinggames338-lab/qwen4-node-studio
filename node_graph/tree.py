@@ -31,14 +31,14 @@ class Qwen4NodeTree(bpy.types.NodeTree):
         """Called once when the tree data-block is created."""
         # Tree-level interface sockets (optional, for future I/O bridging)
         # Using Blender 5.1 API: ng.interface.new_socket(...)
-        try:
+        # Only add the socket if the interface does not already have it
+        existing = {item.name for item in self.interface.items_tree}
+        if "Result" not in existing:
             self.interface.new_socket(
                 name="Result",
                 in_out='OUTPUT',
                 socket_type='NodeSocketString',
             )
-        except Exception:
-            pass  # interface may already have sockets
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +76,12 @@ class Qwen4SceneProps(bpy.types.PropertyGroup):
     bridge_running: bpy.props.BoolProperty(
         name="Bridge Running",
         default=False,
+    )
+    last_status: bpy.props.StringProperty(
+        name="Last Status",
+        description="Status message of the last graph execution",
+        default="",
+        subtype='NONE',
     )
 
 

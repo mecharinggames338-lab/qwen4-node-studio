@@ -14,10 +14,10 @@ import json
 import os
 import tempfile
 import urllib.error
-import urllib.request
 
 import bpy
 
+from .llm_client import generate_code, store_code_for_transfer
 from .sockets import SOCKET_TYPES
 
 # ---------------------------------------------------------------------------
@@ -38,6 +38,9 @@ def _set_output(node, name, value):
     sock = node.outputs.get(name)
     if sock is not None:
         sock.default_value = value
+
+
+# Code-extraction and truncation-detection helpers live in llm_client.py.
 
 
 # ---------------------------------------------------------------------------
@@ -225,7 +228,7 @@ class Qwen4NodeViewportVision(bpy.types.Node):
             with open(temp_path, 'rb') as f:
                 img_b64 = base64.b64encode(f.read()).decode('ascii')
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             img_b64 = ""
             print(f"[Qwen4] ViewportVision error: {e}")
         finally:
@@ -248,6 +251,23 @@ _MODE_ITEMS = [
     ("SHADER_NODES", "Shader Nodes", "Generate Shader Nodes code"),
 ]
 
+_TOP_LEVEL_RULE = (
+    "CRITICAL: All bpy operations must run at the top level of the script — "
+    "do NOT wrap the main logic in a function or an `if __name__ == '__main__':` guard. "
+    "The script is exec'd directly and must create/modify the scene immediately."
+)
+
+_NO_VIEWPORT_RULE = (
+    "Do NOT use viewport/UI operators (bpy.ops.view3d.*, bpy.ops.screen.*, "
+    "bpy.ops.wm.read_homefile) — the script may run in background mode without a UI. "
+    "Only use data-API operations (bpy.data.*, object methods, mesh.from_pydata)."
+)
+
+_NO_DESTRUCTIVE_RULE = (
+    "Do NOT delete existing objects, meshes, or materials from the scene. "
+    "Only create new ones. Never use bpy.data.objects.remove() or similar cleanup loops."
+)
+
 _SYSTEM_PROMPTS = {
     "MESH": (
         "You are a Blender 5.1 Python scripting expert. "
@@ -255,6 +275,9 @@ _SYSTEM_PROMPTS = {
         "Use ONLY Blender 5.1 API. Do NOT use mesh.use_auto_smooth or mesh.calc_normals_split(). "
         "Use ng.interface.new_socket() for Geometry Nodes, never ng.inputs.new(). "
         "Use bpy.context.temp_override() for context. "
+        f"{_TOP_LEVEL_RULE} "
+        f"{_NO_VIEWPORT_RULE} "
+        f"{_NO_DESTRUCTIVE_RULE} "
         "Return ONLY the Python code, no explanations."
     ),
     "GEOMETRY_NODES": (
@@ -263,6 +286,9 @@ _SYSTEM_PROMPTS = {
         "CRITICAL: Use ONLY ng.interface.new_socket(name=..., in_out='INPUT'|'OUTPUT', socket_type=...). "
         "NEVER use ng.inputs.new() or ng.outputs.new(). "
         "Use bpy.context.temp_override() for context overrides. "
+        f"{_TOP_LEVEL_RULE} "
+        f"{_NO_VIEWPORT_RULE} "
+        f"{_NO_DESTRUCTIVE_RULE} "
         "Return ONLY the Python code, no explanations."
     ),
     "SHADER_NODES": (
@@ -271,6 +297,9 @@ _SYSTEM_PROMPTS = {
         "Use ng.interface.new_socket(name=..., in_out='INPUT'|'OUTPUT', socket_type=...). "
         "NEVER use ng.inputs.new() or ng.outputs.new(). "
         "Use bpy.context.temp_override() for context overrides. "
+        f"{_TOP_LEVEL_RULE} "
+        f"{_NO_VIEWPORT_RULE} "
+        f"{_NO_DESTRUCTIVE_RULE} "
         "Return ONLY the Python code, no explanations."
     ),
 }
@@ -342,9 +371,12 @@ class Qwen4NodeLLM(bpy.types.Node):
         context_data = _get_socket_value(self.inputs.get("Context"))
         image_b64 = _get_socket_value(self.inputs.get("Image"))
 
-        messages = []
+        print(f"[Qwen4 LLM] Input prompt: {prompt[:100] if prompt else 'None'}...")
+        print(f"[Qwen4 LLM] Mode: {self.mode}, Temperature: {self.temperature}")
+        print(f"[Qwen4 LLM] API URL: {self.api_url}")
+        print(f"[Qwen4 LLM] Model: {self.model_name}")
+
         system_prompt = _SYSTEM_PROMPTS.get(self.mode, _SYSTEM_PROMPTS["MESH"])
-        messages.append({"role": "system", "content": system_prompt})
 
         user_content = []
         if prompt:
@@ -360,39 +392,24 @@ class Qwen4NodeLLM(bpy.types.Node):
         if not user_content:
             user_content.append({"type": "text", "text": "Generate a default mesh."})
 
-        messages.append({"role": "user", "content": user_content})
-
-        # NO max_tokens per specification
-        request_body = {
-            "model": self.model_name,
-            "messages": messages,
-            "temperature": self.temperature,
-        }
-
         try:
-            data = json.dumps(request_body, ensure_ascii=False).encode('utf-8')
-            req = urllib.request.Request(
-                self.api_url,
-                data=data,
-                headers={'Content-Type': 'application/json'},
-                method='POST',
+            code = generate_code(
+                system_prompt, user_content,
+                self.api_url, self.model_name, self.temperature,
             )
-            with urllib.request.urlopen(req, timeout=300) as response:
-                result = json.loads(response.read().decode('utf-8'))
-
-            code = result.get('choices', [{}])[0].get('message', {}).get('content', '')
             if not code:
                 self.last_error = "Empty response from LLM"
                 code = "# ERROR: Empty response from LLM\n"
-
         except urllib.error.URLError as e:
             self.last_error = f"Connection error: {e.reason}"
             code = f"# ERROR: Cannot connect to LLM at {self.api_url}\n# {e.reason}\n"
-        except Exception as e:
+            print(f"[Qwen4 LLM] Connection error: {e.reason}")
+        except Exception as e:  # noqa: BLE001
             self.last_error = str(e)
             code = f"# ERROR: {e}\n"
+            print(f"[Qwen4 LLM] Error: {e}")
 
-        _set_output(self, "Code", code)
+        _set_output(self, "Code", store_code_for_transfer(code))
 
 
 # ---------------------------------------------------------------------------
