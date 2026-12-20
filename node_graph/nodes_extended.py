@@ -18,7 +18,12 @@ import urllib.error
 
 import bpy
 
-from .llm_client import generate_code, store_code_for_transfer
+from .llm_client import (
+    AsyncLLMTask,
+    generate_code,
+    run_async_generator_sync,
+    store_code_for_transfer,
+)
 from .sockets import SOCKET_TYPES
 
 # ---------------------------------------------------------------------------
@@ -86,12 +91,13 @@ _AUTORIG_SYSTEM_PROMPT = (
 )
 
 
-def _run_llm_builder(node, system_prompt, prompt, context_data, target):
-    """Call the LLM for a specialized builder node and store the code.
+def _llm_builder_async_run(node, system_prompt, prompt, context_data, target):
+    """Generator: yields an ``AsyncLLMTask`` for a specialized builder node.
 
     Stores the generated code in the shared ``Qwen4 LLM Code Transfer``
     datablock (via ``store_code_for_transfer``) so downstream nodes receive
-    it without the 1023-char socket truncation.
+    it without the 1023-char socket truncation. All bpy work runs on the
+    main thread; only the HTTP request is deferred to the background thread.
     """
     node.last_error = ""
     user_content = f"Create: {prompt}" if prompt else "Create a default result."
@@ -99,15 +105,28 @@ def _run_llm_builder(node, system_prompt, prompt, context_data, target):
         user_content += f"\n\nScene Context:\n{context_data}"
     if target is not None:
         user_content += f"\n\nTarget Object: {target.name}"
-    try:
-        code = generate_code(system_prompt, user_content,
-                             node.api_url, node.model_name)
-    except urllib.error.URLError as e:
-        node.last_error = f"Connection error: {e.reason}"
-        code = f"# ERROR: Cannot connect to LLM: {e.reason}\n"
-    except Exception as e:  # noqa: BLE001
-        node.last_error = str(e)
-        code = f"# ERROR: {e}\n"
+
+    # Snapshot bpy-derived values into plain locals so the background thread
+    # never touches bpy (the bpy API is not thread-safe).
+    api_url = node.api_url
+    model_name = node.model_name
+
+    task = AsyncLLMTask(
+        lambda: generate_code(system_prompt, user_content, api_url, model_name)
+    )
+    completed = yield task
+
+    if completed.error is not None:
+        err = completed.error
+        if isinstance(err, urllib.error.URLError):
+            node.last_error = f"Connection error: {err.reason}"
+            code = f"# ERROR: Cannot connect to LLM: {err.reason}\n"
+        else:
+            node.last_error = str(err)
+            code = f"# ERROR: {err}\n"
+    else:
+        code = completed.code or ""
+
     _set_output(node, "Code", store_code_for_transfer(code))
 
 
@@ -236,12 +255,15 @@ class Qwen4NodeGeoNodes(bpy.types.Node):
             box.label(text="Error:", icon='ERROR')
             box.label(text=self.last_error[:120])
 
-    def execute(self):
+    def async_run(self):
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         context_data = _get_socket_value(self.inputs.get("Context")) or ""
         target = _get_socket_value(self.inputs.get("Target"))
-        _run_llm_builder(self, _GEONODES_SYSTEM_PROMPT,
-                         prompt, context_data, target)
+        yield from _llm_builder_async_run(
+            self, _GEONODES_SYSTEM_PROMPT, prompt, context_data, target)
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
 
 
 # ---------------------------------------------------------------------------
@@ -292,11 +314,14 @@ class Qwen4NodeShaderPBR(bpy.types.Node):
             box.label(text="Error:", icon='ERROR')
             box.label(text=self.last_error[:120])
 
-    def execute(self):
+    def async_run(self):
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         target = _get_socket_value(self.inputs.get("Target"))
-        _run_llm_builder(self, _SHADER_PBR_SYSTEM_PROMPT,
-                         prompt, "", target)
+        yield from _llm_builder_async_run(
+            self, _SHADER_PBR_SYSTEM_PROMPT, prompt, "", target)
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
 
 
 # ---------------------------------------------------------------------------
@@ -347,11 +372,14 @@ class Qwen4NodeAutoRig(bpy.types.Node):
             box.label(text="Error:", icon='ERROR')
             box.label(text=self.last_error[:120])
 
-    def execute(self):
+    def async_run(self):
         prompt = _get_socket_value(self.inputs.get("Prompt")) or ""
         target = _get_socket_value(self.inputs.get("Target"))
-        _run_llm_builder(self, _AUTORIG_SYSTEM_PROMPT,
-                         prompt, "", target)
+        yield from _llm_builder_async_run(
+            self, _AUTORIG_SYSTEM_PROMPT, prompt, "", target)
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
 
 
 # ---------------------------------------------------------------------------

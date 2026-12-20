@@ -9,6 +9,7 @@ Creates a ComfyUI-style workspace:
 """
 
 import bpy
+import bpy.app.handlers
 
 from ..node_graph.tree import get_or_create_tree
 
@@ -379,11 +380,19 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
+        props = getattr(context.scene, 'qwen4_props', None)
+        is_running = bool(props.is_running) if props is not None else False
 
-        # Run button
+        # Run button (disabled while a graph is executing)
         row = layout.row()
         row.scale_y = 1.5
+        row.enabled = not is_running
         row.operator("qwen4.run_graph", icon='PLAY', text="Run Graph")
+
+        # Running indicator
+        if is_running:
+            row = layout.row(align=True)
+            row.label(text="Выполняется...", icon='TIME')
 
         # Template button
         row = layout.row()
@@ -404,8 +413,8 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
 
         # Tree info
         tree = None
-        if hasattr(context.scene, 'qwen4_props'):
-            tree_name = context.scene.qwen4_props.tree_name
+        if props is not None:
+            tree_name = props.tree_name
             tree = bpy.data.node_groups.get(tree_name)
 
         if tree:
@@ -417,8 +426,8 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
             layout.label(text="No Qwen4 tree found", icon='INFO')
 
         # Last execution status
-        if hasattr(context.scene, 'qwen4_props'):
-            status = context.scene.qwen4_props.last_status
+        if props is not None:
+            status = props.last_status
             if status:
                 box = layout.box()
                 box.label(text="Status:", icon='INFO')
@@ -430,6 +439,53 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
             layout.label(text="Bridge: Running", icon='URL')
         else:
             layout.label(text="Bridge: Stopped", icon='URL')
+
+
+# ---------------------------------------------------------------------------
+# Status bar (window header) — shows the live graph / Qwen4 status
+# ---------------------------------------------------------------------------
+
+def _qwen4_statusbar_draw(self, context):
+    """Draw the Qwen4 status into the 3D Viewport header (status bar).
+
+    While a graph is executing this shows ``"Qwen4 думает... (X.Xс)"`` so the
+    user can see progress even though the main thread stays responsive.
+    """
+    scene = getattr(context, "scene", None)
+    props = getattr(scene, "qwen4_props", None) if scene is not None else None
+    if props is None:
+        return
+    status = getattr(props, "last_status", "")
+    if not status:
+        return
+    self.layout.label(text=status[:120], icon='URL')
+
+
+_statusbar_handler = None
+
+
+def register_statusbar():
+    """Register the status-bar draw handler (idempotent)."""
+    global _statusbar_handler
+    if _statusbar_handler is not None:
+        return
+    try:
+        _statusbar_handler = bpy.app.handlers.draw_handler_add(
+            _qwen4_statusbar_draw, (None,), 'WINDOW', 'POST_PIXEL')
+    except Exception:  # noqa: BLE001
+        _statusbar_handler = None
+
+
+def unregister_statusbar():
+    """Remove the status-bar draw handler (idempotent)."""
+    global _statusbar_handler
+    if _statusbar_handler is None:
+        return
+    try:
+        bpy.app.handlers.draw_handler_remove(_statusbar_handler, 'WINDOW')
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Qwen4] Statusbar handler removal failed: {exc}")
+    _statusbar_handler = None
 
 
 # ---------------------------------------------------------------------------

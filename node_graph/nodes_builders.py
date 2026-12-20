@@ -14,9 +14,11 @@ import bmesh
 import bpy
 
 from .llm_client import (
+    AsyncLLMTask,
     generate_code,
     last_error_line,
     resolve_code_reference,
+    run_async_generator_sync,
     store_code_for_transfer,
     write_error_log,
 )
@@ -118,6 +120,34 @@ def _analyze_code(code: str):
 # ExecCode node
 # ---------------------------------------------------------------------------
 
+def _build_fix_content(code: str, error_msg: str) -> str:
+    """Build the LLM user-content for a self-correction (fix) request.
+
+    Returns a plain string so it can be safely captured by the background
+    thread (no bpy objects involved).
+    """
+    return (
+        "The following Python script failed to execute in Blender.\n\n"
+        f"```python\n{code}\n```\n\n"
+        f"It raised this error:\n{error_msg}\n\n"
+        "Fix the script so it runs without errors. "
+        "Return ONLY the corrected Python code."
+    )
+
+
+_FIX_SYSTEM_PROMPT = (
+    "You are a Blender 5.1 Python scripting expert. "
+    "A script you generated failed to execute. "
+    "Fix the error and return the COMPLETE corrected script. "
+    "Use ONLY Blender 5.1 API. Do NOT use mesh.use_auto_smooth or "
+    "mesh.calc_normals_split(). Use ng.interface.new_socket() for "
+    "Geometry Nodes, never ng.inputs.new(). "
+    "Use bpy.context.temp_override() for context. "
+    "All bpy operations must run at the top level of the script. "
+    "Return ONLY the Python code, no explanations."
+)
+
+
 class Qwen4NodeExecCode(bpy.types.Node):
     """Executes received Python code with auto-fix retry loop (max 3 attempts)."""
     bl_idname = "Qwen4NodeExecCode"
@@ -218,40 +248,13 @@ class Qwen4NodeExecCode(bpy.types.Node):
 
         return True, ""
 
-    def _request_llm_fix(self, code: str, error_msg: str):
-        """Ask the LLM to fix broken code. Returns fixed code or None.
+    def async_run(self):
+        """Generator: runs exec attempts on the main thread and yields an
+        ``AsyncLLMTask`` for each LLM self-correction round (network only).
 
-        Sends the failing script plus its Traceback back to the local
-        Basalt endpoint (model ``qwen4``) and returns the corrected code.
+        The retry loop is expressed naturally: each failed attempt yields a
+        fix-request task, and the corrected code is sent back on resume.
         """
-        system_prompt = (
-            "You are a Blender 5.1 Python scripting expert. "
-            "A script you generated failed to execute. "
-            "Fix the error and return the COMPLETE corrected script. "
-            "Use ONLY Blender 5.1 API. Do NOT use mesh.use_auto_smooth or "
-            "mesh.calc_normals_split(). Use ng.interface.new_socket() for "
-            "Geometry Nodes, never ng.inputs.new(). "
-            "Use bpy.context.temp_override() for context. "
-            "All bpy operations must run at the top level of the script. "
-            "Return ONLY the Python code, no explanations."
-        )
-        user_content = (
-            "The following Python script failed to execute in Blender.\n\n"
-            f"```python\n{code}\n```\n\n"
-            f"It raised this error:\n{error_msg}\n\n"
-            "Fix the script so it runs without errors. "
-            "Return ONLY the corrected Python code."
-        )
-        try:
-            fixed = generate_code(system_prompt, user_content)
-            cleaned = _clean_code(fixed)
-            print(f"[Qwen4 ExecCode] LLM returned fix: {len(cleaned)} characters")
-            return cleaned
-        except Exception as e:  # noqa: BLE001
-            print(f"[Qwen4 ExecCode] LLM fix request failed: {e}")
-            return None
-
-    def execute(self):
         code = _get_socket_value(self.inputs.get("Code"))
         code = resolve_code_reference(code)
         self.last_error = ""
@@ -292,7 +295,19 @@ class Qwen4NodeExecCode(bpy.types.Node):
                   f"{last_error_line(error_msg)}")
             # Self-correction: send the Traceback back to the LLM for a fix
             if attempt < self.max_retries:
-                fixed = self._request_llm_fix(current_code, error_msg)
+                # Snapshot values for the background thread (no bpy access).
+                # Default-arg binding captures the current loop values safely.
+                task = AsyncLLMTask(
+                    lambda fix_content=_build_fix_content(  # noqa: B008
+                        current_code, error_msg):
+                        generate_code(_FIX_SYSTEM_PROMPT, fix_content)
+                )
+                completed = yield task
+                if completed.error is not None:
+                    print(f"[Qwen4 ExecCode] LLM fix request failed: {completed.error}")
+                    break
+                fixed = _clean_code(completed.code or "")
+                print(f"[Qwen4 ExecCode] LLM returned fix: {len(fixed)} characters")
                 if fixed:
                     # Overwrite the shared transfer datablock with the fix
                     store_code_for_transfer(fixed)
@@ -311,6 +326,9 @@ class Qwen4NodeExecCode(bpy.types.Node):
             _set_output(self, "Result", "FAILED")
             _set_output(self, "Log", error_msg)
             print("[Qwen4 ExecCode] All attempts failed")
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
 
 
 # ---------------------------------------------------------------------------

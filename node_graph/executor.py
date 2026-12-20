@@ -214,20 +214,245 @@ def execute_tree(tree, context=None):
 
 
 # ---------------------------------------------------------------------------
+# Non-blocking graph runner (timer-driven, UI-friendly)
+# ---------------------------------------------------------------------------
+
+class GraphRunner:
+    """Non-blocking, timer-driven graph executor.
+
+    Runs the node graph without freezing Blender's UI:
+
+    * Network (LLM) calls are executed in a background thread via
+      :class:`~.llm_client.AsyncLLMTask`; the HTTP request never blocks the
+      main thread.
+    * All bpy work (``exec()``, socket writes, scene updates) stays on the
+      main thread, driven by ``bpy.app.timers.register(..., first_interval=0.1)``.
+    * While a background request is in flight the N-panel / status shows
+      ``"Qwen4 думает... (X.Xс)"`` and the UI is redrawn every tick.
+    * ``is_running`` (mirrored into ``scene.qwen4_props.is_running``) guards
+      against double-launch.
+
+    Node logic is shared with the synchronous path: network nodes expose an
+    ``async_run()`` generator that yields ``AsyncLLMTask`` objects; this runner
+    drives that generator, waiting on each task in a background thread.
+    """
+
+    def __init__(self, tree, scene):
+        self.tree = tree
+        self.scene = scene
+        self.order = []
+        self.index = 0
+        self.gen = None            # current node generator (or None)
+        self.waiting_task = None   # AsyncLLMTask currently in flight (or None)
+        self.results = []
+        self.original_colors = {}
+        self.error_nodes = set()
+        self.is_running = False
+
+    # -- public API ---------------------------------------------------------
+
+    def start(self):
+        """Validate, snapshot state and kick off the timer loop.
+
+        Returns True if execution started, False on a cycle / invalid graph.
+        """
+        self.original_colors = {}
+        for node in self.tree.nodes:
+            self.original_colors[node] = (
+                tuple(node.color), node.use_custom_color)
+            _set_node_status(node, NodeStatus.IDLE)
+
+        try:
+            self.order = _topological_sort_dfs(self.tree)
+        except RuntimeError as exc:
+            for node in self.tree.nodes:
+                _set_node_status(node, NodeStatus.ERROR)
+            self._set_status(f"ERROR: Cycle detected: {exc}", print_log=True)
+            return False
+
+        self.index = 0
+        self.results = []
+        self.error_nodes = set()
+        self.gen = None
+        self.waiting_task = None
+        self.is_running = True
+        self._set_scene_running(True)
+        self._set_status(
+            f"Executing tree '{self.tree.name}' "
+            f"({len(self.tree.nodes)} nodes, {len(self.tree.links)} links)",
+            print_log=True,
+        )
+        self._tag_redraw()
+        bpy.app.timers.register(self._tick, first_interval=0.1)
+        return True
+
+    # -- timer loop ---------------------------------------------------------
+
+    def _tick(self):
+        """``bpy.app.timers`` callback. Returns the next interval or None."""
+        if not self.is_running:
+            return None
+        try:
+            self._process()
+        except Exception:  # noqa: BLE001
+            print(f"[Qwen4 Exec] Runner error:\n{traceback.format_exc()}")
+            self._finalize()
+            return None
+        return 0.1 if self.is_running else None
+
+    def _process(self):
+        """Advance the state machine until blocked on a network task or done."""
+        while self.is_running:
+            # Case A: a network request is in flight
+            if self.waiting_task is not None:
+                if not self.waiting_task.done:
+                    self._update_thinking_status()
+                    return  # blocked; resume on the next tick
+                completed = self.waiting_task
+                self.waiting_task = None
+                self._pump_generator(completed)
+                continue
+
+            # Case B: generator active but no task pending -> it finished
+            # (defensive; the pump helpers normally close the node themselves)
+            if self.gen is not None:
+                self._finish_node()
+                continue
+
+            # Case C: no generator -> start the next node
+            if self.index >= len(self.order):
+                self._finalize()
+                return
+
+            self._begin_node()
+            # _begin_node either sets waiting_task (network node) or finishes
+            # the node synchronously; the loop re-evaluates the state above.
+
+    # -- node lifecycle -----------------------------------------------------
+
+    def _begin_node(self):
+        node = self.order[self.index]
+        _set_node_status(node, NodeStatus.RUNNING)
+        self._set_status(
+            f"Running: {node.name} ({node.bl_idname})", print_log=True)
+        self._tag_redraw()
+
+        if hasattr(node, "async_run"):
+            self.gen = node.async_run()
+            self._pump_generator(None)
+        else:
+            try:
+                node.execute()
+                self._record_result(node, NodeStatus.DONE, "OK")
+            except Exception:  # noqa: BLE001
+                self._record_node_error()
+            self.gen = None
+            self.index += 1
+
+    def _pump_generator(self, completed_task):
+        """Advance the current generator and start the next network task.
+
+        ``completed_task`` is None for the first pump (uses ``next()``); for
+        subsequent pumps it is the finished :class:`AsyncLLMTask` sent back
+        into the generator (uses ``send()``).
+        """
+        try:
+            if completed_task is None:
+                task = next(self.gen)
+            else:
+                task = self.gen.send(completed_task)
+            self.waiting_task = task
+            task.start()
+        except StopIteration:
+            self._finish_node()
+        except Exception:  # noqa: BLE001
+            self._record_node_error()
+            self.gen = None
+            self.waiting_task = None
+            self.index += 1
+
+    def _finish_node(self):
+        node = self.order[self.index]
+        _set_node_status(node, NodeStatus.DONE)
+        self._record_result(node, NodeStatus.DONE, "OK")
+        self.gen = None
+        self.index += 1
+
+    def _record_result(self, node, status, message):
+        self.results.append((node.name, status, message))
+
+    def _record_node_error(self):
+        node = self.order[self.index]
+        _set_node_status(node, NodeStatus.ERROR)
+        self.error_nodes.add(node)
+        tb = traceback.format_exc()
+        self.results.append((node.name, NodeStatus.ERROR, tb[:500]))
+        print(f"[Qwen4 Exec] Node '{node.name}' FAILED:\n{tb}")
+
+    # -- finalize -----------------------------------------------------------
+
+    def _finalize(self):
+        self.is_running = False
+        self._set_scene_running(False)
+        done_count = sum(1 for _, s, _ in self.results if s == NodeStatus.DONE)
+        error_count = sum(1 for _, s, _ in self.results if s == NodeStatus.ERROR)
+        self._set_status(
+            f"Done: {done_count}/{len(self.results)} OK, {error_count} errors",
+            print_log=True,
+        )
+        self._tag_redraw()
+        if self.original_colors:
+            bpy.app.timers.register(
+                lambda: _restore_node_colors(
+                    self.tree, self.original_colors, self.error_nodes),
+                first_interval=1.5,
+            )
+
+    # -- status / UI helpers -------------------------------------------------
+
+    def _set_status(self, message, print_log=False):
+        if print_log:
+            print(f"[Qwen4 Exec] {message}")
+        if self.scene is not None and hasattr(self.scene, "qwen4_props"):
+            self.scene.qwen4_props.last_status = message
+
+    def _update_thinking_status(self):
+        elapsed = self.waiting_task.elapsed if self.waiting_task else 0.0
+        self._set_status(f"Qwen4 думает... ({elapsed:.1f}с)")
+        self._tag_redraw()
+
+    def _set_scene_running(self, running):
+        if self.scene is not None and hasattr(self.scene, "qwen4_props"):
+            self.scene.qwen4_props.is_running = running
+
+    def _tag_redraw(self):
+        wm = bpy.context.window_manager
+        if wm is None:
+            return
+        for win in wm.windows:
+            for area in win.screen.areas:
+                area.tag_redraw()
+
+
+# ---------------------------------------------------------------------------
 # Operator: Run Graph
 # ---------------------------------------------------------------------------
 
 class Qwen4_OT_run_graph(bpy.types.Operator):
-    """Execute the Qwen4 node graph in topological order."""
+    """Execute the Qwen4 node graph in topological order (non-blocking)."""
     bl_idname = "qwen4.run_graph"
     bl_label = "Run Qwen4 Graph"
     bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
 
     @classmethod
     def poll(cls, context):
-        # Must have a Qwen4NodeTree accessible
+        # Must have a Qwen4NodeTree accessible and not already running
         tree = _get_tree_from_context(context)
-        return tree is not None
+        if tree is None:
+            return False
+        scene = getattr(context, "scene", None)
+        props = getattr(scene, "qwen4_props", None) if scene is not None else None
+        return not (props is not None and props.is_running)
 
     def execute(self, context):
         tree = _get_tree_from_context(context)
@@ -235,18 +460,22 @@ class Qwen4_OT_run_graph(bpy.types.Operator):
             self.report({'ERROR'}, "No Qwen4NodeTree found")
             return {'CANCELLED'}
 
-        results = execute_tree(tree, context)
+        scene = getattr(context, "scene", None)
+        props = getattr(scene, "qwen4_props", None) if scene is not None else None
 
-        # Report summary
-        done_count = sum(1 for _, s, _ in results if s == NodeStatus.DONE)
-        error_count = sum(1 for _, s, _ in results if s == NodeStatus.ERROR)
-        total = len(results)
+        # Guard against double-launch (poll covers the UI button; this also
+        # covers programmatic calls).
+        if props is not None and props.is_running:
+            self.report({'WARNING'}, "Graph is already running")
+            return {'CANCELLED'}
 
-        if error_count > 0:
-            self.report({'WARNING'}, f"Graph: {done_count}/{total} OK, {error_count} errors")
-        else:
-            self.report({'INFO'}, f"Graph executed: {done_count}/{total} nodes OK")
+        runner = GraphRunner(tree, scene)
+        if not runner.start():
+            # start() already reported the cycle error via last_status
+            self.report({'ERROR'}, "Cycle detected in node graph")
+            return {'CANCELLED'}
 
+        self.report({'INFO'}, "Graph execution started (non-blocking)")
         return {'FINISHED'}
 
 

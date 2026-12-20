@@ -12,9 +12,11 @@ def register():
     """Register UI classes (idempotent)."""
     for cls in workspace_manager.CLASSES:
         safe_register_class(cls)
+    workspace_manager.register_statusbar()
 
 
 def unregister():
     """Unregister UI classes (idempotent)."""
+    workspace_manager.unregister_statusbar()
     for cls in reversed(workspace_manager.CLASSES):
         safe_unregister_class(cls)

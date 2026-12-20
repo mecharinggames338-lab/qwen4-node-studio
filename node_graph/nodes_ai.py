@@ -17,7 +17,12 @@ import urllib.error
 
 import bpy
 
-from .llm_client import generate_code, store_code_for_transfer
+from .llm_client import (
+    AsyncLLMTask,
+    generate_code,
+    run_async_generator_sync,
+    store_code_for_transfer,
+)
 from .sockets import SOCKET_TYPES
 
 # ---------------------------------------------------------------------------
@@ -364,7 +369,13 @@ class Qwen4NodeLLM(bpy.types.Node):
             box.label(text="Error:", icon='ERROR')
             box.label(text=self.last_error[:120])
 
-    def execute(self):
+    def async_run(self):
+        """Generator: yields an ``AsyncLLMTask`` for the network call.
+
+        All bpy work (reading sockets, storing the code) runs on the main
+        thread; only the HTTP request is deferred to the background thread.
+        Generation parameters are passed through unchanged.
+        """
         self.last_error = ""
 
         prompt = _get_socket_value(self.inputs.get("Prompt"))
@@ -392,24 +403,39 @@ class Qwen4NodeLLM(bpy.types.Node):
         if not user_content:
             user_content.append({"type": "text", "text": "Generate a default mesh."})
 
-        try:
-            code = generate_code(
-                system_prompt, user_content,
-                self.api_url, self.model_name, self.temperature,
+        # Snapshot bpy-derived values into plain locals so the background
+        # thread never touches bpy (the bpy API is not thread-safe).
+        api_url = self.api_url
+        model_name = self.model_name
+        temperature = self.temperature
+
+        task = AsyncLLMTask(
+            lambda: generate_code(
+                system_prompt, user_content, api_url, model_name, temperature,
             )
+        )
+        completed = yield task
+
+        if completed.error is not None:
+            err = completed.error
+            if isinstance(err, urllib.error.URLError):
+                self.last_error = f"Connection error: {err.reason}"
+                code = f"# ERROR: Cannot connect to LLM at {api_url}\n# {err.reason}\n"
+                print(f"[Qwen4 LLM] Connection error: {err.reason}")
+            else:
+                self.last_error = str(err)
+                code = f"# ERROR: {err}\n"
+                print(f"[Qwen4 LLM] Error: {err}")
+        else:
+            code = completed.code or ""
             if not code:
                 self.last_error = "Empty response from LLM"
                 code = "# ERROR: Empty response from LLM\n"
-        except urllib.error.URLError as e:
-            self.last_error = f"Connection error: {e.reason}"
-            code = f"# ERROR: Cannot connect to LLM at {self.api_url}\n# {e.reason}\n"
-            print(f"[Qwen4 LLM] Connection error: {e.reason}")
-        except Exception as e:  # noqa: BLE001
-            self.last_error = str(e)
-            code = f"# ERROR: {e}\n"
-            print(f"[Qwen4 LLM] Error: {e}")
 
         _set_output(self, "Code", store_code_for_transfer(code))
+
+    def execute(self):
+        run_async_generator_sync(self.async_run())
 
 
 # ---------------------------------------------------------------------------

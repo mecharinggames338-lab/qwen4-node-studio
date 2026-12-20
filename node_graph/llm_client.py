@@ -11,6 +11,8 @@ is transferred via a Text datablock referenced as ``QWEN4_TEXT:<name>``.
 
 import ast
 import json
+import threading
+import time
 import urllib.request
 
 import bpy
@@ -26,6 +28,94 @@ ERROR_LOG_DATABLOCK = "Qwen4_Last_Error.log"
 DEFAULT_API_URL = "http://127.0.0.1:8080/v1/chat/completions"
 DEFAULT_MODEL = "qwen4"
 DEFAULT_TIMEOUT = 300
+
+
+# ---------------------------------------------------------------------------
+# Async LLM task (background-thread wrapper)
+# ---------------------------------------------------------------------------
+
+class AsyncLLMTask:
+    """A single LLM generation wrapped for background-thread execution.
+
+    The wrapped callable performs pure network I/O (``urllib``) and touches NO
+    ``bpy`` data, so it is safe to run off Blender's main thread. Results are
+    read back on the main thread after :meth:`start` completes.
+
+    Two execution modes:
+      * :meth:`start`    — run in a daemon thread (non-blocking, for the UI).
+      * :meth:`run_sync` — run inline (blocking, for background / sync use).
+
+    The generation parameters (model, temperature, prompts, auto-continuation)
+    are decided entirely by the caller's ``func``; this class only schedules
+    *how* it runs and never alters *what* is sent to the model.
+    """
+
+    def __init__(self, func):
+        self._func = func
+        self._thread = None
+        self._code = None
+        self._error = None
+        self._done = threading.Event()
+        self._start_time = time.time()
+
+    def start(self):
+        """Launch the generation in a daemon background thread."""
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def run_sync(self):
+        """Run the generation synchronously (blocking)."""
+        self._worker()
+
+    def _worker(self):
+        try:
+            self._code = self._func()
+        except Exception as exc:  # noqa: BLE001
+            self._error = exc
+        finally:
+            self._done.set()
+
+    @property
+    def done(self):
+        """True once the generation finished (success or error)."""
+        return self._done.is_set()
+
+    @property
+    def elapsed(self):
+        """Seconds since the task was created."""
+        return time.time() - self._start_time
+
+    @property
+    def code(self):
+        """Generated code (None if the task errored)."""
+        return self._code
+
+    @property
+    def error(self):
+        """Exception raised during generation (None on success)."""
+        return self._error
+
+
+def run_async_generator_sync(gen):
+    """Drive a generator that yields :class:`AsyncLLMTask` objects.
+
+    Each yielded task is executed synchronously (blocking) and the completed
+    instance is sent back into the generator. Used by ``node.execute()`` so the
+    exact same node logic works in synchronous (background / non-UI) contexts.
+    """
+    completed = None
+    started = False
+    while True:
+        try:
+            if started:
+                task = gen.send(completed)
+            else:
+                task = next(gen)
+                started = True
+        except StopIteration:
+            break
+        task.run_sync()
+        completed = task
 
 
 # ---------------------------------------------------------------------------

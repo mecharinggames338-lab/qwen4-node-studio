@@ -77,6 +77,11 @@ class Qwen4SceneProps(bpy.types.PropertyGroup):
         name="Bridge Running",
         default=False,
     )
+    is_running: bpy.props.BoolProperty(
+        name="Graph Running",
+        description="True while the node graph is being executed (non-blocking)",
+        default=False,
+    )
     last_status: bpy.props.StringProperty(
         name="Last Status",
         description="Status message of the last graph execution",
