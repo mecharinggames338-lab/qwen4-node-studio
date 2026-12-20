@@ -12,7 +12,7 @@ import bpy
 from .llm_client import AsyncLLMTask
 
 _NODE_CATALOGUE = """\
-NODE TYPES (42):
+NODE TYPES (46):
 1. Qwen4NodePrompt - Out:[0]"Prompt"(str) Props:prompt_text(str)
 2. Qwen4NodeSceneContext - Out:[0]"Context"(str) Props:include_selected(bool)
 3. Qwen4NodeViewportVision - Out:[0]"Image"(str) Props:resolution_pct(int)
@@ -55,6 +55,10 @@ NODE TYPES (42):
 40. Qwen4NodeSceneOrganizer - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:collection_name(str,default="Qwen4_Asset_Group"),create_parent_empty(bool,default=True). Moves the target and any UCX_<name> collision mesh into a dedicated collection and optionally parents them to an Empty at the asset base so the prefab transforms as one unit.
 41. Qwen4NodeBatchQueue - Out:[0]"Prompt"(str),[1]"Target"(obj) Props:text_block(Text datablock, one task per line),spacing_x(float,default=2.5). Non-blocking batch: for each non-empty line of the Text block, requests an object generation from the LLM (offset along X by index*spacing_x, named Batch_01, Batch_02, ...) and executes the code.
 42. Qwen4NodeAssetMarker - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:mark_object(bool,default=True),mark_materials(bool,default=True),asset_tags(str,default="Qwen4, AI_Generated"). Marks the object and its materials as Blender assets (asset_mark + preview + tags) so they appear in the Asset Browser.
+43. Qwen4NodeGlobalHub - Out:[0]"ProjectName"(str),[1]"ExportDir"(str),[2]"Seed"(str) Props:project_name(str,default="Qwen4_Asset"),export_dir(str,DIR_PATH,default="//exports"),global_seed(int,default=42). Broadcasts shared project parameters (name, export directory, random seed) to multiple graph branches at once.
+44. Qwen4NodeWorldEnv - Out:[0]"Code"(str) Props:env_mode(enum:PHYSICAL_SKY,STUDIO_DARK,CYBER_NEON,default=PHYSICAL_SKY),sun_elevation(float,min=-10,max=90,default=25),strength(float,min=0.1,max=10,default=1). Configures scene.world.node_tree: PHYSICAL_SKY builds a physical-sky texture (sun elevation in degrees); STUDIO_DARK and CYBER_NEON build a procedural vertical gradient (TexCoord + ColorRamp + Background).
+45. Qwen4NodeAudioReactor - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:audio_path(str,FILE_PATH),drive_channel(enum:SCALE,LOC_Z,ROT_Z,default=SCALE),low_freq(float,default=20),high_freq(float,default=160),amplitude(float,default=0.5). Bakes an audio file's amplitude envelope into the target's transform F-Curves (scale pulse / Z bounce / Z spin) and adds a sound strip to the sequencer for preview.
+46. Qwen4NodePoseController - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:pose_action(enum:RESET,FLIP_X,SAVE_ASSET,default=RESET),pose_name(str,default="Qwen4_Pose"). Armature pose tool: RESET restores rest-pose transforms, FLIP_X mirrors the pose across X (pose.copy + pose.paste flipped), SAVE_ASSET marks the pose as a Pose Asset.
 """
 
 _SYSTEM_PROMPT = (
@@ -62,7 +66,7 @@ _SYSTEM_PROMPT = (
     "Design a node graph using ONLY the node types listed below. "
     "\n\n" + _NODE_CATALOGUE + "\n\n"
     "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
-    "Rules: unique int ids from 0, type=one of 42 bl_idnames, location=[x,y], props optional, links connect socket names by id; from_node/to_node may be an int id (a new node) or a string node name (an existing node on the canvas, Extend mode). "
+    "Rules: unique int ids from 0, type=one of 46 bl_idnames, location=[x,y], props optional, links connect socket names by id; from_node/to_node may be an int id (a new node) or a string node name (an existing node on the canvas, Extend mode). "
     "Use Qwen4NodeReferenceImage to feed a reference image into Qwen4NodeLLM or Qwen4NodeGeoNodes; use Qwen4NodeAutoLOD and Qwen4NodeTextureBaker in the mesh pipeline. "
     "Use Qwen4NodeMultiViewVision to capture 4 angles of an object for vision analysis; use Qwen4NodeVariantLoop to generate batch object variants; use Qwen4NodeAnimator for keyframe animation generation. "
     "Use Qwen4NodeImagePreview to visually inspect a Base64 image inside the graph; use Qwen4NodeIterativeRefiner to run a vision-guided 360-degree refine loop on a target object. "
@@ -71,6 +75,7 @@ _SYSTEM_PROMPT = (
     "Use Qwen4NodePBRFolderLoader to auto-build a PBR material from a texture folder; use Qwen4NodeChatRefiner for surgical point-edits of existing code; use Qwen4NodeTerrainBuilder for procedural terrain + biome shaders. "
     "Use Qwen4NodeBooleanKitbash to cut/union/intersect objects; use Qwen4NodeClonerArray for linear/radial object arrays; use Qwen4NodeCameraSwitcher to set up multi-camera timeline cuts. "
     "Use Qwen4NodeBatchQueue to process a list of generation tasks from a Text datablock; use Qwen4NodeAssetMarker to mark generated objects and materials as Blender assets. "
+    "Use Qwen4NodeGlobalHub to broadcast shared project name / export dir / seed across branches; use Qwen4NodeWorldEnv to set up a physical-sky, dark-studio or cyber-neon world; use Qwen4NodeAudioReactor to animate a target from an audio file; use Qwen4NodePoseController to reset / mirror / asset-save an armature pose. "
     "Use Qwen4NodeCurveArchitect for LLM-generated curve splines and pipes; use Qwen4NodeGreebleDetailer for Geometry Nodes sci-fi panel greeble; use Qwen4NodeSymmetryMirror for mirror/bisect welding; use Qwen4NodeVoxelRemesh for voxel remesh + smoothing; use Qwen4NodeMultiMatBaker to bake all materials into one atlas; use Qwen4NodeSceneOrganizer to group a prefab into a collection. "
     "For complex models or assets, chain Qwen4NodePrompt + Qwen4NodePromptCombiner (fill the Style / Rules input with Blender 5.1 topology rules) and feed the Combined output into the generators (Qwen4NodeLLM, Qwen4NodeGeoNodes, Qwen4NodeShaderPBR). "
     "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
