@@ -10,6 +10,7 @@ import urllib.request
 import bpy
 
 from .llm_client import AsyncLLMTask
+from .node_base import Qwen4Node
 
 _NODE_CATALOGUE = """\
 NODE TYPES (46):
@@ -577,7 +578,7 @@ class _ArchitectRunner:
                 area.tag_redraw()
 
 
-class Qwen4NodeGraphGenerator(bpy.types.Node):
+class Qwen4NodeGraphGenerator(Qwen4Node):
     """AI Architect v2.0 - builds a node graph from text (non-blocking).
 
     Non-blocking LLM generation (AsyncLLMTask + bpy.app.timers), Extend
@@ -602,7 +603,7 @@ class Qwen4NodeGraphGenerator(bpy.types.Node):
         self.use_custom_color = True
         self.color = (0.32, 0.20, 0.42)
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "graph_prompt", text="")
         layout.prop(self, "clear_existing", text="Очистить старые ноды")
         layout.prop(self, "auto_execute", text="Сразу запустить граф")

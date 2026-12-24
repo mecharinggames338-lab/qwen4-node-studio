@@ -27,6 +27,7 @@ from .llm_client import (
     run_async_generator_sync,
     store_code_for_transfer,
 )
+from .node_base import Qwen4Node
 from .nodes_extended import (
     _get_socket_value,
     _llm_builder_async_run,
@@ -110,7 +111,7 @@ def _scan_texture_folder(tex_dir):
             files[map_type] = full
     return files
 
-class Qwen4NodePBRFolderLoader(bpy.types.Node):
+class Qwen4NodePBRFolderLoader(Qwen4Node):
     """Auto-build a Principled BSDF material from a folder of PBR textures.
 
     Scans *tex_dir* for image maps, classifies them by filename keywords
@@ -154,7 +155,7 @@ class Qwen4NodePBRFolderLoader(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "tex_dir", text="")
         layout.prop(self, "uv_scale", text="UV Scale")
         layout.prop(self, "use_displacement", text="")
@@ -291,7 +292,7 @@ _REFINER_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeChatRefiner(bpy.types.Node):
+class Qwen4NodeChatRefiner(Qwen4Node):
     """Non-blocking point-edit of an existing generated script.
 
     Takes the code on the ``Code`` input (resolving ``QWEN4_TEXT:``
@@ -339,7 +340,7 @@ class Qwen4NodeChatRefiner(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["code"], "Code")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "api_url", text="URL")
         layout.prop(self, "model_name", text="Model")
         layout.prop(self, "followup_prompt", text="")
@@ -409,7 +410,7 @@ _TERRAIN_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeTerrainBuilder(bpy.types.Node):
+class Qwen4NodeTerrainBuilder(Qwen4Node):
     """Non-blocking LLM node generating a procedural terrain + biome shader.
 
     Sends the prompt to the local LLM with a terrain-specialised system prompt
@@ -450,7 +451,7 @@ class Qwen4NodeTerrainBuilder(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["string"], "Prompt")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "api_url", text="URL")
         layout.prop(self, "model_name", text="Model")
         if self.last_error:
@@ -472,7 +473,7 @@ class Qwen4NodeTerrainBuilder(bpy.types.Node):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeBooleanKitbash(bpy.types.Node):
+class Qwen4NodeBooleanKitbash(Qwen4Node):
     """Apply a Boolean modifier to cut / union / intersect two objects.
 
     Adds a BOOLEAN modifier to *Base* using *Cutter* as the operand. When
@@ -516,7 +517,7 @@ class Qwen4NodeBooleanKitbash(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Cutter")
         self.outputs.new(SOCKET_TYPES["object"], "Base")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "operation", text="")
         layout.prop(self, "apply_bool", text="")
 
@@ -571,7 +572,7 @@ class Qwen4NodeBooleanKitbash(bpy.types.Node):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeClonerArray(bpy.types.Node):
+class Qwen4NodeClonerArray(Qwen4Node):
     """Create a linear or radial array of copies of the target object.
 
     *LINEAR* duplicates the target along +X with a fixed offset; *RADIAL*
@@ -617,7 +618,7 @@ class Qwen4NodeClonerArray(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "clone_mode", text="")
         layout.prop(self, "count", text="Count")
         layout.prop(self, "offset_or_radius", text="Offset/Radius")
@@ -665,7 +666,7 @@ class Qwen4NodeClonerArray(bpy.types.Node):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeCameraSwitcher(bpy.types.Node):
+class Qwen4NodeCameraSwitcher(Qwen4Node):
     """Create several cameras around the target and bind them to timeline markers.
 
     Builds *cam_count* cameras (wide, close-up, low dramatic, side) each with a
@@ -704,7 +705,7 @@ class Qwen4NodeCameraSwitcher(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "cam_count", text="Cameras")
         layout.prop(self, "switch_interval", text="Interval")
 

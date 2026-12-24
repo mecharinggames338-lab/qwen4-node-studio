@@ -15,6 +15,7 @@ import bpy
 import bpy.app.handlers
 
 from ..bridge import basalt_server
+from ..node_graph import history
 from ..node_graph.executor import get_backup_path
 from ..node_graph.llm_client import CODE_TEXT_DATABLOCK, ERROR_LOG_DATABLOCK
 from ..node_graph.node_architect import _auto_layout
@@ -91,6 +92,7 @@ class Qwen4_OT_create_workspace(bpy.types.Operator):
             if space.type == 'NODE_EDITOR':
                 # Create or get the Qwen4 tree
                 tree = get_or_create_tree("Qwen4Tree")
+                history.snapshot_tree(tree)
                 space.tree_type = 'Qwen4NodeTree'
                 space.node_tree = tree
                 space.node_tree.use_fake_user = True
@@ -116,6 +118,7 @@ class Qwen4_OT_create_template_graph(bpy.types.Operator):
     def execute(self, context):
         # Get or create the tree
         tree = get_or_create_tree("Qwen4Tree")
+        history.snapshot_tree(tree)
         
         # Clear existing nodes and links
         tree.nodes.clear()
@@ -232,6 +235,7 @@ class Qwen4_OT_create_graph_preset(bpy.types.Operator):
 
     def execute(self, context):
         tree = get_or_create_tree("Qwen4Tree")
+        history.snapshot_tree(tree)
         tree.nodes.clear()
         tree.links.clear()
 
@@ -894,6 +898,7 @@ class Qwen4_OT_load_workflow(bpy.types.Operator):
             return {'CANCELLED'}
 
         nc, lc = _deserialize_tree(tree, data)
+        history.snapshot_tree(tree)
         self.report({'INFO'}, f"Загружено: {nc} нод, {lc} связей")
         return {'FINISHED'}
 
@@ -951,6 +956,7 @@ class Qwen4_OT_auto_layout_graph(bpy.types.Operator):
             tree.nodes.remove(f)
         nodes = [n for n in tree.nodes if n.bl_idname != "NodeFrame"]
         _auto_layout(tree, nodes, 0, 250, 150)
+        history.snapshot_tree(tree)
         self.report({'INFO'}, f"Auto-arranged {len(nodes)} node(s)")
         return {'FINISHED'}
 
@@ -1031,6 +1037,7 @@ class Qwen4_OT_restore_backup(bpy.types.Operator):
         except Exception as exc:  # noqa: BLE001
             self.report({'ERROR'}, f"Restore failed: {exc}")
             return {'CANCELLED'}
+        history.clear_all_histories()
         self.report({'INFO'}, f"Scene restored from backup: {path}")
         return {'FINISHED'}
 
@@ -1064,32 +1071,129 @@ class Qwen4_OT_paste_and_build_graph(bpy.types.Operator):
         result = bpy.ops.qwen4.build_ai_graph()
         if 'CANCELLED' in result:
             return {'CANCELLED'}
+        history.snapshot_tree(tree)
         self.report({'INFO'}, "AI Architect: сборка графа из буфера запущена")
         return {'FINISHED'}
 
 
+# ---------------------------------------------------------------------------
+# Undo / Redo operators + Node Editor panel
+# ---------------------------------------------------------------------------
+
+class Qwen4_OT_undo(bpy.types.Operator):
+    """Undo the last change in the Qwen4 node graph"""
+    bl_idname = "qwen4.undo"
+    bl_label = "Отменить"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    @classmethod
+    def poll(cls, context):
+        return _get_qwen4_tree(context) is not None
+
+    def execute(self, context):
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            self.report({'ERROR'}, "Граф не найден")
+            return {'CANCELLED'}
+        h = history.get_history(tree)
+        if h is None or not h.can_undo():
+            self.report({'INFO'}, "Нечего отменять")
+            return {'CANCELLED'}
+        h.undo(tree)
+        return {'FINISHED'}
+
+
+class Qwen4_OT_redo(bpy.types.Operator):
+    """Redo the last undone change in the Qwen4 node graph"""
+    bl_idname = "qwen4.redo"
+    bl_label = "Повторить"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    @classmethod
+    def poll(cls, context):
+        return _get_qwen4_tree(context) is not None
+
+    def execute(self, context):
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            self.report({'ERROR'}, "Граф не найден")
+            return {'CANCELLED'}
+        h = history.get_history(tree)
+        if h is None or not h.can_redo():
+            self.report({'INFO'}, "Нечего повторять")
+            return {'CANCELLED'}
+        h.redo(tree)
+        return {'FINISHED'}
+
+
+class Qwen4_PT_node_editor_history(bpy.types.Panel):
+    """Undo/Redo buttons in the Node Editor sidebar"""
+    bl_label = "Qwen4: История"
+    bl_idname = "QWEN4_PT_node_editor_history"
+    bl_space_type = 'NODE_EDITOR'
+    bl_region_type = 'UI'
+    bl_category = "Qwen4"
+
+    def draw(self, context):
+        layout = self.layout
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            layout.label(text="Граф не найден", icon='ERROR')
+            return
+        h = history.get_history(tree)
+        row = layout.row()
+        row.enabled = h is not None and h.can_undo()
+        row.operator("qwen4.undo", icon='LOOP_BACK')
+        row = layout.row()
+        row.enabled = h is not None and h.can_redo()
+        row.operator("qwen4.redo", icon='LOOP_FORWARDS')
+
+
+# ---------------------------------------------------------------------------
+# Keymap registration
+# ---------------------------------------------------------------------------
+
 def register_keymap():
-    """Register the Node Editor Ctrl+Enter shortcut for qwen4.run_graph."""
+    """Register Node Editor shortcuts for qwen4 (Ctrl+Enter, Ctrl+Z, Ctrl+Shift+Z, Ctrl+Y)."""
     km = bpy.app.driver_namespace.get("_qwen4_node_editor_keymap")
     if km is None:
         km = bpy.context.window_manager.keyconfigs.addon.keymaps.new(
             name='Node Editor', space_type='NODE_EDITOR', region_type='WINDOW')
         bpy.app.driver_namespace["_qwen4_node_editor_keymap"] = km
+    else:
+        # Idempotency: drop stale qwen4 items so repeated register() calls
+        # never duplicate shortcuts.
+        for stale in list(km.keymap_items):
+            if stale.idname.startswith('qwen4.'):
+                km.keymap_items.remove(stale)
     item = km.keymap_items.new(
         'qwen4.run_graph', type='RET', value='PRESS', ctrl=True)
+    item.active = True
+    item = km.keymap_items.new(
+        'qwen4.undo', type='Z', value='PRESS', ctrl=True)
+    item.active = True
+    item = km.keymap_items.new(
+        'qwen4.undo', type='Z', value='PRESS', ctrl=True, shift=True)
+    item.active = True
+    item = km.keymap_items.new(
+        'qwen4.redo', type='Y', value='PRESS', ctrl=True)
     item.active = True
     return km
 
 
 def unregister_keymap():
-    """Remove the Node Editor Ctrl+Enter shortcut."""
-    km = bpy.app.driver_namespace.get("_qwen4_node_editor_keymap")
+    """Remove all Qwen4 Node Editor shortcuts and the keymap itself."""
+    km = bpy.app.driver_namespace.pop("_qwen4_node_editor_keymap", None)
     if km is None:
         return
     for item in list(km.keymap_items):
-        if item.idname == 'qwen4.run_graph':
+        if item.idname.startswith('qwen4.'):
             km.keymap_items.remove(item)
-    bpy.app.driver_namespace.pop("_qwen4_node_editor_keymap", None)
+    # Remove the keymap object so re-enabling never leaves an orphan behind.
+    try:
+        bpy.context.window_manager.keyconfigs.addon.keymaps.remove(km)
+    except Exception:  # noqa: BLE001, S110
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -1110,4 +1214,7 @@ CLASSES = (
     Qwen4_OT_show_last_error,
     Qwen4_OT_restore_backup,
     Qwen4_OT_paste_and_build_graph,
+    Qwen4_OT_undo,
+    Qwen4_OT_redo,
+    Qwen4_PT_node_editor_history,
 )

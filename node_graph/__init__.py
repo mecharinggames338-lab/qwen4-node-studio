@@ -18,7 +18,9 @@ from ..utils import (
 )
 from . import (
     executor,
+    history,
     node_architect,
+    node_status,
     nodes_ai,
     nodes_builders,
     nodes_extended,
@@ -143,44 +145,55 @@ def register():
         safe_register_class(cls)
     safe_set_scene_property("qwen4_props", bpy.props.PointerProperty(type=tree.Qwen4SceneProps))
 
-    # 3. AI nodes
+    # 3. Node status / preview operators (drawn by Qwen4Node.draw_buttons)
+    for cls in node_status.CLASSES:
+        safe_register_class(cls)
+
+    # 4. AI nodes
     for cls in nodes_ai.CLASSES:
         safe_register_class(cls)
 
-    # 4. Builder nodes
+    # 5. Builder nodes
     for cls in nodes_builders.CLASSES:
         safe_register_class(cls)
 
-    # 5. Extended nodes
+    # 6. Extended nodes
     for cls in nodes_extended.CLASSES:
         safe_register_class(cls)
 
-    # 6. v3.0 Production & Kitbash Suite nodes
+    # 7. v3.0 Production & Kitbash Suite nodes
     for cls in nodes_v3.CLASSES:
         safe_register_class(cls)
 
-    # 7. v4.0 Procedural & Sculpting Suite nodes
+    # 8. v4.0 Procedural & Sculpting Suite nodes
     for cls in nodes_v4.CLASSES:
         safe_register_class(cls)
 
-    # 8. v6.0 Audio & Environment Suite nodes
+    # 9. v6.0 Audio & Environment Suite nodes
     for cls in nodes_v6.CLASSES:
         safe_register_class(cls)
 
-    # 9. Node Architect (AI Graph Generator)
+    # 10. Node Architect (AI Graph Generator)
     for cls in node_architect.CLASSES:
         safe_register_class(cls)
 
-    # 10. Executor
+    # 11. Executor
     for cls in executor.CLASSES:
         safe_register_class(cls)
 
-    # 11. Add nodes to NODE_MT_add menu
+    # 12. Add nodes to NODE_MT_add menu
     bpy.types.NODE_MT_add.append(_add_qwen4_nodes_to_menu)
+
+    # 13. Start history polling
+    history.start_polling()
 
 
 def unregister():
     """Unregister all node-graph classes in reverse order (idempotent)."""
+    # Stop history polling + clear all histories
+    history.stop_polling()
+    history.clear_all_histories()
+
     # 0. Remove from NODE_MT_add menu
     bpy.types.NODE_MT_add.remove(_add_qwen4_nodes_to_menu)
 
@@ -188,16 +201,16 @@ def unregister():
     for cls in reversed(executor.CLASSES):
         safe_unregister_class(cls)
 
-    # 2. v6.0 Audio & Environment Suite nodes
+    # 2. Node Architect (AI Graph Generator)
+    for cls in reversed(node_architect.CLASSES):
+        safe_unregister_class(cls)
+
+    # 3. v6.0 Audio & Environment Suite nodes
     for cls in reversed(nodes_v6.CLASSES):
         safe_unregister_class(cls)
 
-    # 3. v4.0 Procedural & Sculpting Suite nodes
+    # 4. v4.0 Procedural & Sculpting Suite nodes
     for cls in reversed(nodes_v4.CLASSES):
-        safe_unregister_class(cls)
-
-    # 4. Node Architect (AI Graph Generator)
-    for cls in reversed(node_architect.CLASSES):
         safe_unregister_class(cls)
 
     # 5. v3.0 Production & Kitbash Suite nodes
@@ -221,6 +234,10 @@ def unregister():
     for cls in reversed(tree.CLASSES):
         safe_unregister_class(cls)
 
-    # 10. Sockets
+    # 10. Node status / preview operators
+    for cls in reversed(node_status.CLASSES):
+        safe_unregister_class(cls)
+
+    # 11. Sockets
     for cls in reversed(sockets.CLASSES):
         safe_unregister_class(cls)

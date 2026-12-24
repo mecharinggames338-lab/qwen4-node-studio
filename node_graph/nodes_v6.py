@@ -30,6 +30,7 @@ import wave
 
 import bpy
 
+from .node_base import Qwen4Node
 from .nodes_extended import _get_socket_value, _set_output
 from .sockets import SOCKET_TYPES
 
@@ -199,7 +200,7 @@ def _synthetic_envelope(num_keys):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeGlobalHub(bpy.types.Node):
+class Qwen4NodeGlobalHub(Qwen4Node):
     """Broadcast shared project parameters (name / export dir / seed)."""
 
     bl_idname = "Qwen4NodeGlobalHub"
@@ -233,7 +234,7 @@ class Qwen4NodeGlobalHub(bpy.types.Node):
         self.outputs.new(SOCKET_TYPES["string"], "ExportDir")
         self.outputs.new(SOCKET_TYPES["string"], "Seed")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "project_name")
         layout.prop(self, "export_dir")
         layout.prop(self, "global_seed")
@@ -311,7 +312,7 @@ def _build_gradient_world(nt, top_color, bottom_color, strength):
     nt.links.new(ramp.outputs['Color'], bg.inputs['Color'])
 
 
-class Qwen4NodeWorldEnv(bpy.types.Node):
+class Qwen4NodeWorldEnv(Qwen4Node):
     """Configure the scene world: physical sky, dark studio or cyber neon."""
 
     bl_idname = "Qwen4NodeWorldEnv"
@@ -352,7 +353,7 @@ class Qwen4NodeWorldEnv(bpy.types.Node):
         self.inputs.new("NodeSocketVirtual", "Trigger")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "env_mode")
         if self.env_mode == 'PHYSICAL_SKY':
             layout.prop(self, "sun_elevation")
@@ -419,7 +420,7 @@ def _add_sequencer_sound(scene, filepath, name):
         return False
 
 
-class Qwen4NodeAudioReactor(bpy.types.Node):
+class Qwen4NodeAudioReactor(Qwen4Node):
     """Animate a target's transform from an audio file's amplitude envelope."""
 
     bl_idname = "Qwen4NodeAudioReactor"
@@ -466,7 +467,7 @@ class Qwen4NodeAudioReactor(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "audio_path")
         layout.prop(self, "drive_channel")
         layout.prop(self, "low_freq")
@@ -561,7 +562,7 @@ def _save_pose_asset(arm_obj, pose_name):
         bpy.ops.object.mode_set(mode='OBJECT')
 
 
-class Qwen4NodePoseController(bpy.types.Node):
+class Qwen4NodePoseController(Qwen4Node):
     """Reset, mirror or asset-save the pose of an armature target."""
 
     bl_idname = "Qwen4NodePoseController"
@@ -593,7 +594,7 @@ class Qwen4NodePoseController(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "pose_action")
         if self.pose_action == 'SAVE_ASSET':
             layout.prop(self, "pose_name")

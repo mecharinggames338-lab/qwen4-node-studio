@@ -26,6 +26,8 @@ from .llm_client import (
     run_async_generator_sync,
     store_code_for_transfer,
 )
+from .node_base import Qwen4Node
+from .node_status import capture_output, decode_image_to_icon
 from .sockets import SOCKET_TYPES
 
 # ---------------------------------------------------------------------------
@@ -46,6 +48,8 @@ def _set_output(node, name, value):
     sock = node.outputs.get(name)
     if sock is not None:
         sock.default_value = value
+    # Mirror the value into the per-node live preview (text / image thumbnail).
+    capture_output(node, name, value)
 
 
 def _load_image_as_base64(filepath, max_dim=1024):
@@ -107,7 +111,7 @@ def _load_image_as_base64(filepath, max_dim=1024):
 # Prompt node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodePrompt(bpy.types.Node):
+class Qwen4NodePrompt(Qwen4Node):
     """Multi-line prompt text input."""
     bl_idname = "Qwen4NodePrompt"
     bl_label = "Prompt"
@@ -131,7 +135,7 @@ class Qwen4NodePrompt(bpy.types.Node):
         self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["string"], "Prompt")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "prompt_text", text="")
 
     def execute(self):
@@ -142,7 +146,7 @@ class Qwen4NodePrompt(bpy.types.Node):
 # Scene Context node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeSceneContext(bpy.types.Node):
+class Qwen4NodeSceneContext(Qwen4Node):
     """Collects selected objects and scene metadata into a JSON payload."""
     bl_idname = "Qwen4NodeSceneContext"
     bl_label = "Scene Context"
@@ -165,7 +169,7 @@ class Qwen4NodeSceneContext(bpy.types.Node):
         self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["context"], "Context")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "include_selected", text="Selected Only")
 
     def execute(self):
@@ -208,7 +212,7 @@ class Qwen4NodeSceneContext(bpy.types.Node):
 # Viewport Vision node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeViewportVision(bpy.types.Node):
+class Qwen4NodeViewportVision(Qwen4Node):
     """Captures the 3D viewport as a Base64-encoded PNG image."""
     bl_idname = "Qwen4NodeViewportVision"
     bl_label = "Viewport Vision"
@@ -233,7 +237,7 @@ class Qwen4NodeViewportVision(bpy.types.Node):
         self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["image"], "Image")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "resolution_pct", text="Res%")
 
     def execute(self):
@@ -305,7 +309,7 @@ class Qwen4NodeViewportVision(bpy.types.Node):
 # Reference Image node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeReferenceImage(bpy.types.Node):
+class Qwen4NodeReferenceImage(Qwen4Node):
     """Load a reference image from disk and emit it as a Base64 PNG.
 
     The image is downscaled to at most 1024 px on its longest side (via
@@ -334,7 +338,7 @@ class Qwen4NodeReferenceImage(bpy.types.Node):
         self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["image"], "Image")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "image_path", text="")
 
     def execute(self):
@@ -354,7 +358,7 @@ _MV_VIEWS = (
 )
 
 
-class Qwen4NodeMultiViewVision(bpy.types.Node):
+class Qwen4NodeMultiViewVision(Qwen4Node):
     """Capture the target object from 4 angles and stitch into a 2x2 grid.
 
     Creates a temporary camera, renders Front / Back / Left / Iso-3/4 views
@@ -629,7 +633,7 @@ _SYSTEM_PROMPTS = {
 }
 
 
-class Qwen4NodeLLM(bpy.types.Node):
+class Qwen4NodeLLM(Qwen4Node):
     """Sends prompt + context + image to the local Basalt LLM and returns code."""
     bl_idname = "Qwen4NodeLLM"
     bl_label = "LLM Generator"
@@ -678,7 +682,7 @@ class Qwen4NodeLLM(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["image"], "Image")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "mode", text="")
         layout.prop(self, "temperature", text="Temp")
         layout.prop(self, "api_url", text="URL")
@@ -763,12 +767,15 @@ class Qwen4NodeLLM(bpy.types.Node):
 # Image Preview node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeImagePreview(bpy.types.Node):
+class Qwen4NodeImagePreview(Qwen4Node):
     """Decodes an incoming Base64 PNG, shows it inline, and passes it through."""
     bl_idname = "Qwen4NodeImagePreview"
     bl_label = "Image Preview"
     bl_width_default = 260
     bl_icon = 'IMAGE'
+    # This node renders its own inline image in ``draw_node_body``; suppress
+    # the generic ``node_status`` thumbnail so the two do not stack.
+    draws_own_image_preview = True
 
     @classmethod
     def poll(cls, ntree):
@@ -782,38 +789,18 @@ class Qwen4NodeImagePreview(bpy.types.Node):
         self.outputs.new(SOCKET_TYPES["image"], "Image")
 
     def _ensure_preview(self):
-        """Decode the incoming Base64 PNG into ``bpy.data.images`` and build a
-        preview. Returns the icon id to draw, or 0 if unavailable."""
+        """Decode the incoming Base64 PNG via :func:`node_status.decode_image_to_icon`.
+
+        The helper builds a per-node ``Qwen4_Preview_<node>`` datablock, which
+        avoids the sibling-clobber problem (a neighbour node reloading its own
+        image invalidates this node's ``icon_id`` before the UI rasterises it).
+        Returns the icon id to draw, or 0 if unavailable."""
         image_b64 = _get_socket_value(self.inputs.get("Image"))
         if not image_b64:
             return 0
+        return decode_image_to_icon(image_b64, node_name=self.name)
 
-        img = bpy.data.images.get("Qwen4_Preview")
-        if img is None:
-            img = bpy.data.images.new(
-                name="Qwen4_Preview", width=1, height=1, alpha=True,
-            )
-
-        temp_path = os.path.join(tempfile.gettempdir(), "qwen4_preview.png")
-        try:
-            with open(temp_path, 'wb') as f:
-                f.write(base64.b64decode(image_b64))
-            img.filepath_raw = temp_path
-            img.file_format = 'PNG'
-            img.reload()
-            img.preview_ensure()
-            return img.preview.icon_id
-        except Exception as e:  # noqa: BLE001
-            print(f"[Qwen4] ImagePreview: decode failed: {e}")
-            return 0
-        finally:
-            if os.path.exists(temp_path):
-                try:
-                    os.remove(temp_path)
-                except OSError:
-                    pass
-
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         icon_id = self._ensure_preview()
         if icon_id:
             layout.template_icon(icon_value=icon_id, scale=8.0)

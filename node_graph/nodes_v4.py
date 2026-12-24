@@ -17,6 +17,7 @@ import bpy
 from mathutils import Vector
 
 from .llm_client import run_async_generator_sync
+from .node_base import Qwen4Node
 from .nodes_extended import (
     _get_socket_value,
     _llm_builder_async_run,
@@ -96,7 +97,7 @@ _CURVE_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeCurveArchitect(bpy.types.Node):
+class Qwen4NodeCurveArchitect(Qwen4Node):
     """Non-blocking LLM node generating curve splines and pipes.
 
     Sends the prompt to the local LLM with a curve-specialised system prompt
@@ -139,7 +140,7 @@ class Qwen4NodeCurveArchitect(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "api_url", text="URL")
         layout.prop(self, "model_name", text="Model")
         if self.last_error:
@@ -162,7 +163,7 @@ class Qwen4NodeCurveArchitect(bpy.types.Node):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeGreebleDetailer(bpy.types.Node):
+class Qwen4NodeGreebleDetailer(Qwen4Node):
     """Add technical sci-fi panel greeble to a mesh via Geometry Nodes.
 
     Builds a Geometry Nodes modifier that subdivides the faces, selects random
@@ -206,7 +207,7 @@ class Qwen4NodeGreebleDetailer(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "subdiv_level", text="Subdiv")
         layout.prop(self, "extrude_height", text="Extrude")
         layout.prop(self, "seed", text="Seed")
@@ -285,7 +286,7 @@ class Qwen4NodeGreebleDetailer(bpy.types.Node):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeSymmetryMirror(bpy.types.Node):
+class Qwen4NodeSymmetryMirror(Qwen4Node):
     """Mirror an object across an axis with optional bisect cut and weld.
 
     Adds a MIRROR modifier (``use_clip=True``); when *bisect_cut* is set the
@@ -330,7 +331,7 @@ class Qwen4NodeSymmetryMirror(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "axis", text="")
         layout.prop(self, "bisect_cut", text="")
         layout.prop(self, "apply_mod", text="")
@@ -380,7 +381,7 @@ class Qwen4NodeSymmetryMirror(bpy.types.Node):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeVoxelRemesh(bpy.types.Node):
+class Qwen4NodeVoxelRemesh(Qwen4Node):
     """Rebuild a mesh with an even voxel topology and optional smoothing.
 
     Sets ``remesh_voxel_size`` and runs the voxel remesh operator, then (when
@@ -418,7 +419,7 @@ class Qwen4NodeVoxelRemesh(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "voxel_size", text="Voxel")
         layout.prop(self, "smooth_iterations", text="Smooth")
 
@@ -459,7 +460,7 @@ class Qwen4NodeVoxelRemesh(bpy.types.Node):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeMultiMatBaker(bpy.types.Node):
+class Qwen4NodeMultiMatBaker(Qwen4Node):
     """Bake all of an object's materials into a single diffuse atlas.
 
     Creates an ``AtlasUV`` layer (smart-projected + island-scaled), adds a
@@ -501,7 +502,7 @@ class Qwen4NodeMultiMatBaker(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "bake_dir", text="")
         layout.prop(self, "resolution", text="")
 
@@ -628,7 +629,7 @@ class Qwen4NodeMultiMatBaker(bpy.types.Node):
 # ---------------------------------------------------------------------------
 
 
-class Qwen4NodeSceneOrganizer(bpy.types.Node):
+class Qwen4NodeSceneOrganizer(Qwen4Node):
     """Group an asset (and its UCX collision) into a dedicated collection.
 
     Moves the target and any ``UCX_<name>`` collision mesh into a new
@@ -664,7 +665,7 @@ class Qwen4NodeSceneOrganizer(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "collection_name", text="")
         layout.prop(self, "create_parent_empty", text="")
 

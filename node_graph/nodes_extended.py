@@ -44,6 +44,8 @@ from .llm_client import (
     store_code_for_transfer,
     write_error_log,
 )
+from .node_base import Qwen4Node
+from .node_status import capture_output
 from .nodes_ai import capture_multiview_grid
 from .sockets import SOCKET_TYPES
 
@@ -65,6 +67,8 @@ def _set_output(node, name, value):
     sock = node.outputs.get(name)
     if sock is not None:
         sock.default_value = value
+    # Mirror the value into the per-node live preview (text / image thumbnail).
+    capture_output(node, name, value)
 
 
 def _encode_image_preview(filepath, max_dim=1024):
@@ -195,7 +199,7 @@ def _llm_builder_async_run(node, system_prompt, prompt, context_data, target):
 # Select Object node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeSelectObject(bpy.types.Node):
+class Qwen4NodeSelectObject(Qwen4Node):
     """Pick any scene object via eyedropper."""
     bl_idname = "Qwen4NodeSelectObject"
     bl_label = "Select Object"
@@ -218,7 +222,7 @@ class Qwen4NodeSelectObject(bpy.types.Node):
         self.color = (0.18, 0.28, 0.42)
         self.outputs.new(SOCKET_TYPES["object"], "Object")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "target_object", text="")
 
     def execute(self):
@@ -275,7 +279,7 @@ def _update_style_preset(self, context):
     self.style_text = _STYLE_PRESETS.get(self.style_preset, "")
 
 
-class Qwen4NodePromptCombiner(bpy.types.Node):
+class Qwen4NodePromptCombiner(Qwen4Node):
     """Combine multiple prompts into one unified request."""
     bl_idname = "Qwen4NodePromptCombiner"
     bl_label = "Prompt Combiner"
@@ -319,7 +323,7 @@ class Qwen4NodePromptCombiner(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["string"], "Style / Rules")
         self.outputs.new(SOCKET_TYPES["string"], "Combined")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "style_preset", text="Preset")
         layout.prop(self, "style_text", text="Rules")
 
@@ -346,7 +350,7 @@ class Qwen4NodePromptCombiner(bpy.types.Node):
 # Geometry Nodes Builder node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeGeoNodes(bpy.types.Node):
+class Qwen4NodeGeoNodes(Qwen4Node):
     """Generate Geometry Nodes modifier with specialized prompt."""
     bl_idname = "Qwen4NodeGeoNodes"
     bl_label = "Geometry Nodes Builder"
@@ -383,7 +387,7 @@ class Qwen4NodeGeoNodes(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "api_url", text="URL")
         layout.prop(self, "model_name", text="Model")
         if self.last_error:
@@ -406,7 +410,7 @@ class Qwen4NodeGeoNodes(bpy.types.Node):
 # Shader PBR Builder node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeShaderPBR(bpy.types.Node):
+class Qwen4NodeShaderPBR(Qwen4Node):
     """Generate procedural PBR shader."""
     bl_idname = "Qwen4NodeShaderPBR"
     bl_label = "Shader PBR Builder"
@@ -442,7 +446,7 @@ class Qwen4NodeShaderPBR(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "api_url", text="URL")
         layout.prop(self, "model_name", text="Model")
         if self.last_error:
@@ -464,7 +468,7 @@ class Qwen4NodeShaderPBR(bpy.types.Node):
 # Auto-Rig & Skin node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeAutoRig(bpy.types.Node):
+class Qwen4NodeAutoRig(Qwen4Node):
     """Automatic rigging and skinning."""
     bl_idname = "Qwen4NodeAutoRig"
     bl_label = "Auto-Rig & Skin"
@@ -500,7 +504,7 @@ class Qwen4NodeAutoRig(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "api_url", text="URL")
         layout.prop(self, "model_name", text="Model")
         if self.last_error:
@@ -522,7 +526,7 @@ class Qwen4NodeAutoRig(bpy.types.Node):
 # Visual Critic node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeVisionCritic(bpy.types.Node):
+class Qwen4NodeVisionCritic(Qwen4Node):
     """Visual feedback loop with vision model."""
     bl_idname = "Qwen4NodeVisionCritic"
     bl_label = "Visual Critic (Vision)"
@@ -554,7 +558,7 @@ class Qwen4NodeVisionCritic(bpy.types.Node):
 # Mesh Polish & Pivot node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeMeshPolish(bpy.types.Node):
+class Qwen4NodeMeshPolish(Qwen4Node):
     """Mesh cleanup and pivot adjustment."""
     bl_idname = "Qwen4NodeMeshPolish"
     bl_label = "Mesh Polish & Pivot"
@@ -588,7 +592,7 @@ class Qwen4NodeMeshPolish(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "add_bevel", text="Bevel")
         layout.prop(self, "weighted_normals", text="Weighted Normals")
         layout.prop(self, "pivot_to_bottom", text="Pivot to Bottom")
@@ -634,7 +638,7 @@ class Qwen4NodeMeshPolish(bpy.types.Node):
 # Batch Export node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeBatchExport(bpy.types.Node):
+class Qwen4NodeBatchExport(Qwen4Node):
     """Batch export to FBX/GLB."""
     bl_idname = "Qwen4NodeBatchExport"
     bl_label = "Batch Export (FBX/GLB)"
@@ -672,7 +676,7 @@ class Qwen4NodeBatchExport(bpy.types.Node):
         self.color = (0.18, 0.36, 0.28)
         self.inputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "export_dir", text="")
         layout.prop(self, "export_format", text="")
         layout.prop(self, "reset_location", text="Reset Location")
@@ -711,7 +715,7 @@ class Qwen4NodeBatchExport(bpy.types.Node):
 # Auto-LOD & Retopo node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeAutoLOD(bpy.types.Node):
+class Qwen4NodeAutoLOD(Qwen4Node):
     """Retopo (tris → quads) and automatic LOD generation.
 
     Optionally merges triangles into quads on the target mesh, then creates
@@ -760,7 +764,7 @@ class Qwen4NodeAutoLOD(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "quadrangulate", text="Tris to Quads")
         layout.prop(self, "generate_lods", text="Создать LOD1 / LOD2")
         if self.generate_lods:
@@ -833,7 +837,7 @@ class Qwen4NodeAutoLOD(bpy.types.Node):
 # Cycles Texture Baker node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeTextureBaker(bpy.types.Node):
+class Qwen4NodeTextureBaker(Qwen4Node):
     """Bake Normal / AO maps for the target object with Cycles.
 
     Temporarily switches the render engine to Cycles (GPU, 32 samples),
@@ -884,7 +888,7 @@ class Qwen4NodeTextureBaker(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "bake_dir", text="")
         layout.prop(self, "resolution", text="")
         layout.prop(self, "bake_normal", text="Normal")
@@ -1032,7 +1036,7 @@ _VARIANT_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeVariantLoop(bpy.types.Node):
+class Qwen4NodeVariantLoop(Qwen4Node):
     """Generate multiple unique object variants in a loop.
 
     Iterates ``variant_count`` times, each time requesting a unique variation
@@ -1085,7 +1089,7 @@ class Qwen4NodeVariantLoop(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["context"], "Context")
         self.outputs.new(SOCKET_TYPES["object"], "LastObject")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "variant_count", text="Variants")
         layout.prop(self, "spacing_x", text="Spacing X")
         layout.prop(self, "api_url", text="URL")
@@ -1188,7 +1192,7 @@ _ANIMATION_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeAnimator(bpy.types.Node):
+class Qwen4NodeAnimator(Qwen4Node):
     """Generate animation keyframes via LLM.
 
     Sends a specialized animation prompt to the LLM, receives a Python script
@@ -1245,7 +1249,7 @@ class Qwen4NodeAnimator(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "frame_start", text="Start")
         layout.prop(self, "frame_end", text="End")
         layout.prop(self, "loop_anim", text="Loop (Cycles)")
@@ -1340,7 +1344,7 @@ _REFINER_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeIterativeRefiner(bpy.types.Node):
+class Qwen4NodeIterativeRefiner(Qwen4Node):
     """Iterative 360° refinement: capture 4 views, ask Vision to find defects,
     and apply generated fix code until the model reports PASS (or max iters)."""
     bl_idname = "Qwen4NodeIterativeRefiner"
@@ -1384,7 +1388,7 @@ class Qwen4NodeIterativeRefiner(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "iterations", text="Iterations")
         layout.prop(self, "api_url", text="URL")
         layout.prop(self, "model_name", text="Model")
@@ -1539,7 +1543,7 @@ _LIGHTCAM_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeStudioLightCam(bpy.types.Node):
+class Qwen4NodeStudioLightCam(Qwen4Node):
     """Generate a 3-point lighting rig, World background and a target camera.
 
     Sends the prompt to the local LLM with a lighting/cinematography system
@@ -1581,7 +1585,7 @@ class Qwen4NodeStudioLightCam(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["code"], "Code")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "api_url", text="URL")
         layout.prop(self, "model_name", text="Model")
         if self.last_error:
@@ -1604,7 +1608,7 @@ class Qwen4NodeStudioLightCam(bpy.types.Node):
 # Physics & Cloth Sim node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodePhysicsSim(bpy.types.Node):
+class Qwen4NodePhysicsSim(Qwen4Node):
     """Apply a cloth / rigid-body / collision modifier and bake the result.
 
     Adds the selected physics modifier to the target, scrubs the timeline to
@@ -1653,7 +1657,7 @@ class Qwen4NodePhysicsSim(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "sim_type", text="")
         layout.prop(self, "target_frame", text="Frame")
         layout.prop(self, "apply_to_mesh", text="")
@@ -1751,7 +1755,7 @@ def _enable_cycles_gpu(scene):
         return False
 
 
-class Qwen4NodeRenderOutput(bpy.types.Node):
+class Qwen4NodeRenderOutput(Qwen4Node):
     """Render the scene with Cycles (GPU + denoise) and emit a Base64 preview.
 
     Configures Cycles with *samples* samples and OpenImageDenoise, optionally
@@ -1794,7 +1798,7 @@ class Qwen4NodeRenderOutput(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["image"], "Image")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "output_dir", text="")
         layout.prop(self, "samples", text="Samples")
         layout.prop(self, "add_bloom", text="")
@@ -1934,7 +1938,7 @@ _VFX_PRESETS = {
 }
 
 
-class Qwen4NodeVFXParticles(bpy.types.Node):
+class Qwen4NodeVFXParticles(Qwen4Node):
     """Emit a stylised particle effect (sparks, steam or falling drops).
 
     Adds a particle system to the target, creates a small smooth-shaded
@@ -1989,7 +1993,7 @@ class Qwen4NodeVFXParticles(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "vfx_type", text="")
         layout.prop(self, "particle_count", text="Count")
         row = layout.row()
@@ -2064,7 +2068,7 @@ class Qwen4NodeVFXParticles(bpy.types.Node):
 # Surface Scatter (GN) node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeSurfaceScatter(bpy.types.Node):
+class Qwen4NodeSurfaceScatter(Qwen4Node):
     """Scatter instances of one object over another object's surface.
 
     Builds a Geometry Nodes modifier (Blender 5.1 ``interface.new_socket``
@@ -2116,7 +2120,7 @@ class Qwen4NodeSurfaceScatter(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Instance")
         self.outputs.new(SOCKET_TYPES["object"], "Surface")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "density", text="Density")
         row = layout.row()
         row.prop(self, "min_scale", text="Min")
@@ -2241,7 +2245,7 @@ class Qwen4NodeSurfaceScatter(bpy.types.Node):
 # Animation Video Render node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeVideoRender(bpy.types.Node):
+class Qwen4NodeVideoRender(Qwen4Node):
     """Render the animation to an MP4 and emit a Base64 frame preview.
 
     Configures FFMPEG (MPEG4 / H264) output, renders the animation into
@@ -2290,7 +2294,7 @@ class Qwen4NodeVideoRender(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["image"], "PreviewImage")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "output_dir", text="")
         layout.prop(self, "engine", text="")
         layout.prop(self, "samples", text="Samples")
@@ -2406,7 +2410,7 @@ _BATCH_QUEUE_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeBatchQueue(bpy.types.Node):
+class Qwen4NodeBatchQueue(Qwen4Node):
     """Process a queue of generation tasks from a Text datablock.
 
     Non-blocking: for every non-empty line of the selected Text block the
@@ -2458,7 +2462,7 @@ class Qwen4NodeBatchQueue(bpy.types.Node):
         self.outputs.new(SOCKET_TYPES["string"], "Prompt")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "text_block", text="")
         layout.prop(self, "spacing_x", text="Spacing X")
         layout.prop(self, "api_url", text="URL")
@@ -2551,7 +2555,7 @@ class Qwen4NodeBatchQueue(bpy.types.Node):
 # Asset Marker node (v5.0 Asset & Safety Suite)
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeAssetMarker(bpy.types.Node):
+class Qwen4NodeAssetMarker(Qwen4Node):
     """Mark the target object (and its materials) as a Blender asset.
 
     Calls ``asset_mark()`` + ``asset_generate_preview()`` and adds the
@@ -2597,7 +2601,7 @@ class Qwen4NodeAssetMarker(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Target")
         self.outputs.new(SOCKET_TYPES["object"], "Target")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "mark_object")
         layout.prop(self, "mark_materials")
         layout.prop(self, "asset_tags", text="Теги")

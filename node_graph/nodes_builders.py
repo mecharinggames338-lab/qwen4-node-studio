@@ -23,6 +23,8 @@ from .llm_client import (
     store_code_for_transfer,
     write_error_log,
 )
+from .node_base import Qwen4Node
+from .node_status import capture_output
 from .sockets import SOCKET_TYPES
 
 # ---------------------------------------------------------------------------
@@ -43,6 +45,8 @@ def _set_output(node, name, value):
     sock = node.outputs.get(name)
     if sock is not None:
         sock.default_value = value
+    # Mirror the value into the per-node live preview (text / image thumbnail).
+    capture_output(node, name, value)
 
 
 def _clean_code(code: str) -> str:
@@ -149,7 +153,7 @@ _FIX_SYSTEM_PROMPT = (
 )
 
 
-class Qwen4NodeExecCode(bpy.types.Node):
+class Qwen4NodeExecCode(Qwen4Node):
     """Executes received Python code with auto-fix retry loop (max 3 attempts)."""
     bl_idname = "Qwen4NodeExecCode"
     bl_label = "Execute Code"
@@ -188,7 +192,7 @@ class Qwen4NodeExecCode(bpy.types.Node):
         self.outputs.new(SOCKET_TYPES["string"], "Result")
         self.outputs.new(SOCKET_TYPES["string"], "Log")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         layout.prop(self, "max_retries", text="Retries")
         layout.prop(self, "save_to_text", text="Save to Text")
         if self.last_error:
@@ -340,7 +344,7 @@ class Qwen4NodeExecCode(bpy.types.Node):
 # GameDevPrep node
 # ---------------------------------------------------------------------------
 
-class Qwen4NodeGameDevPrep(bpy.types.Node):
+class Qwen4NodeGameDevPrep(Qwen4Node):
     """Game-dev preparation: Smart UV, normals, Color ID, UCX_ collision."""
     bl_idname = "Qwen4NodeGameDevPrep"
     bl_label = "GameDev Prep"
@@ -369,7 +373,7 @@ class Qwen4NodeGameDevPrep(bpy.types.Node):
         self.inputs.new(SOCKET_TYPES["object"], "Object")
         self.outputs.new(SOCKET_TYPES["string"], "Result")
 
-    def draw_buttons(self, context, layout):
+    def draw_node_body(self, context, layout):
         col = layout.column(align=True)
         col.prop(self, "do_smart_uv", text="Smart UV")
         col.prop(self, "do_normals", text="Recalc Normals")

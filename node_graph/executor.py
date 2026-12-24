@@ -3,19 +3,23 @@
 Qwen4 Comfy & Node Studio — Graph executor.
 
 Performs DFS topological sort and executes nodes in dependency order.
-Visual feedback via node.use_custom_color:
+Visual feedback is delegated to :mod:`.node_status`, which paints the node
+border via ``use_custom_color`` and persists the state for the in-node
+indicator:
   IDLE    → default (no custom colour)
-  RUNNING → yellow  (1.0, 0.8, 0.0)
-  DONE    → green   (0.0, 0.8, 0.2)
-  ERROR   → red     (0.9, 0.1, 0.1)
+  RUNNING → soft yellow-orange (0.85, 0.65, 0.15)
+  DONE    → soft green          (0.2, 0.75, 0.3)
+  ERROR   → red                 (0.8, 0.15, 0.15)
 """
 
 import os
 import tempfile
 import traceback
-from enum import Enum
 
 import bpy
+
+from . import node_status
+from .node_status import NodeStatus
 
 # ---------------------------------------------------------------------------
 # Pre-run scene backup (safety net — v5.0 Asset & Safety Suite)
@@ -74,30 +78,22 @@ def _get_socket_value(socket):
     return None
 
 
-class NodeStatus(Enum):
-    IDLE = "IDLE"
-    RUNNING = "RUNNING"
-    DONE = "DONE"
-    ERROR = "ERROR"
-
-
-# Colour constants (RGBA 0-1) — soft, non-intrusive palette
-_STATUS_COLORS = {
-    NodeStatus.IDLE: None,
-    NodeStatus.RUNNING: (0.85, 0.65, 0.15),   # soft yellow-orange
-    NodeStatus.DONE: (0.2, 0.75, 0.3),        # soft green
-    NodeStatus.ERROR: (0.8, 0.15, 0.15),      # red
-}
-
-
 def _is_frame(node):
     """True for NodeFrame nodes — visual grouping only, never executed."""
     return node.bl_idname == "NodeFrame"
 
 
-def _set_node_status(node, status: NodeStatus):
-    """Apply visual status feedback to a node."""
-    color = _STATUS_COLORS.get(status)
+def _set_node_status(node, status):
+    """Persist *status* on *node* and paint the matching border colour.
+
+    Any non-ERROR status also clears the stored error message, so a stale
+    error box never lingers while a node is re-running. ERROR sites must
+    call :func:`node_status.set_error` *after* this helper.
+    """
+    node_status.set_status(node, status)
+    if status != NodeStatus.ERROR:
+        node_status.set_error(node, "")
+    color = node_status.STATUS_COLORS.get(status)
     if color is None:
         node.use_custom_color = False
     else:
@@ -251,10 +247,11 @@ def execute_tree(tree, context=None):
             continue
         original_colors[node] = (tuple(node.color), node.use_custom_color)
 
-    # Reset all node statuses
+    # Reset all node state (status, error, previews) before a fresh run
     for node in tree.nodes:
         if _is_frame(node):
             continue
+        node_status.clear_node_state(node)
         _set_node_status(node, NodeStatus.IDLE)
 
     exec_nodes = [n for n in tree.nodes if not _is_frame(n)]
@@ -271,6 +268,7 @@ def execute_tree(tree, context=None):
         # Cycle detected — mark all nodes as error
         for node in exec_nodes:
             _set_node_status(node, NodeStatus.ERROR)
+            node_status.set_error(node, str(e))
         results.append(("__graph__", NodeStatus.ERROR, str(e)))
         _set_scene_status(context, f"ERROR: Cycle detected: {e}")
         return results
@@ -294,6 +292,7 @@ def execute_tree(tree, context=None):
             _set_node_status(node, NodeStatus.ERROR)
             error_nodes.add(node)
             tb = traceback.format_exc()
+            node_status.set_error(node, tb)
             results.append((node.name, NodeStatus.ERROR, tb[:500]))
             print(f"[Qwen4 Exec] ✗ Node '{node.name}' FAILED:\n{tb}")
             last_line = tb.strip().splitlines()[-1] if tb.strip() else "unknown error"
@@ -379,6 +378,7 @@ class GraphRunner:
         for node in target_nodes:
             self.original_colors[node] = (
                 tuple(node.color), node.use_custom_color)
+            node_status.clear_node_state(node)
             _set_node_status(node, NodeStatus.IDLE)
 
         try:
@@ -390,6 +390,7 @@ class GraphRunner:
         except RuntimeError as exc:
             for node in target_nodes:
                 _set_node_status(node, NodeStatus.ERROR)
+                node_status.set_error(node, str(exc))
             self._set_status(f"ERROR: Cycle detected: {exc}", print_log=True)
             return False
 
@@ -521,6 +522,7 @@ class GraphRunner:
         _set_node_status(node, NodeStatus.ERROR)
         self.error_nodes.add(node)
         tb = traceback.format_exc()
+        node_status.set_error(node, tb)
         self.results.append((node.name, NodeStatus.ERROR, tb[:500]))
         print(f"[Qwen4 Exec] Node '{node.name}' FAILED:\n{tb}")
 
