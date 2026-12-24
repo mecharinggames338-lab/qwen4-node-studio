@@ -5,3 +5,9 @@ __pycache__/
 .vscode/
 exports/
 .clinerules
+
+# Temporary logs / diagnostic artifacts (kept out of the repo)
+*.log
+diagnostic_output.txt
+out.txt
+_tmp/
