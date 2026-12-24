@@ -19,7 +19,7 @@ A **native, ComfyUI-style visual node graph &amp; multimodal AI production suite
 
 **Qwen4 Comfy &amp; Node Studio** turns Blender's node editor into a ComfyUI-like production pipeline:
 
-- **47 native nodes** across 10 categories — AI, Animation, Builders, Geometry, Materials, Optimization, Other, Rendering, Scene, Simulation.
+- **48 native nodes** across 10 categories — AI, Animation, Builders, Geometry, Materials, Optimization, Other, Rendering, Scene, Simulation.
 - **AI Graph Architect** — describe a pipeline in plain text and get a fully wired, auto-laid-out node graph.
 - **Multimodal AI** — the assistant sees your viewport (360° multi-view capture) and can read/write files, run shell commands and control Blender through a live bridge.
 - **Zero external dependencies** — pure `bpy` + Python stdlib.
@@ -81,7 +81,7 @@ Every node caches its output keyed by a **content hash of its own inputs and pro
 A ComfyUI/Unreal-style quick-add menu (`ui/node_search_palette.py`):
 
 - Opens via `bpy.ops.node.qwen4_search_palette` (bind to a keymap of your choice in Blender preferences).
-- Live fuzzy filtering by name / description / category across all 47 nodes.
+- Live fuzzy filtering by name / description / category across all 48 nodes.
 - **Link-drop mode**: drag a link from an output socket and drop it on empty space — the palette opens pre-filtered to *compatible socket types*.
 - Keyboard-first: `↑`/`↓` navigate, `Enter`/`Tab` confirm, `Esc` cancel.
 
@@ -130,7 +130,7 @@ The flagship feature (`node_graph/node_architect.py`):
 
 ---
 
-## 📦 Node Reference (47 nodes)
+## 📦 Node Reference (48 nodes)
 
 ### 🤖 AI (10 nodes)
 
@@ -195,10 +195,11 @@ The flagship feature (`node_graph/node_architect.py`):
 |---------|-------|-------------|--------|---------|
 | `Qwen4NodeAutoLOD` | Auto-LOD & Retopo | Retopo (tris → quads) and automatic LOD generation. | `Target` (Object) | `Target` (Object) |
 
-### 🔗 Other (1 node)
+### 🔗 Other (2 nodes)
 
 | Node ID | Label | Description | Inputs | Outputs |
 |---------|-------|-------------|--------|---------|
+| `Qwen4NodeGraphDebugger` | Graph Test & Auto-Fix | Static graph audit + LLM JSON-patch auto-fix (non-blocking). | — | — |
 | `Qwen4NodeGraphGenerator` | Graph Generator (AI Architect) | AI Architect v2.1 - builds a node graph from text (non-blocking). | — | — |
 
 ### 🎥 Rendering (7 nodes)
