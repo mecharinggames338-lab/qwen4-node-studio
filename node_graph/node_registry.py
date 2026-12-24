@@ -174,9 +174,9 @@ def _build_registry() -> dict[str, NodeTypeInfo]:
             try:
                 tmp_node = tmp_tree.nodes.new(type=bl_idname)
                 for sock in tmp_node.inputs:
-                    inputs.append(SocketInfo(name=sock.name, socket_type=sock.bl_socket_idname))
+                    inputs.append(SocketInfo(name=sock.name, socket_type=sock.bl_idname))
                 for sock in tmp_node.outputs:
-                    outputs.append(SocketInfo(name=sock.name, socket_type=sock.bl_socket_idname))
+                    outputs.append(SocketInfo(name=sock.name, socket_type=sock.bl_idname))
                 tmp_tree.nodes.remove(tmp_node)
             except Exception as exc:  # noqa: BLE001 - socket probing is best-effort
                 # If node creation fails (e.g. poll() rejects), keep the node in
