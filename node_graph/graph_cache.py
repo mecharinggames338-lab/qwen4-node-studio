@@ -77,8 +77,14 @@ def _get_socket_value(socket):
     if socket is None:
         return ""
     if socket.links:
-        return socket.links[0].from_socket.default_value
-    return socket.default_value
+        from_socket = socket.links[0].from_socket
+        # Virtual / data sockets lack default_value; guard against AttributeError.
+        if hasattr(from_socket, "default_value"):
+            return from_socket.default_value
+        return ""
+    if hasattr(socket, "default_value"):
+        return socket.default_value
+    return ""
 
 
 def _hash_socket(socket):

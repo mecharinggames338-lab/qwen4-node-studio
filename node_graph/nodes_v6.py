@@ -240,6 +240,12 @@ class Qwen4NodeGlobalHub(Qwen4Node):
         layout.prop(self, "global_seed")
 
     def execute(self):
+        # Auto-create the export directory so the DIR_PATH field stays valid.
+        # Non-fatal: an unwritable / invalid path must not break the broadcast.
+        try:
+            os.makedirs(bpy.path.abspath(self.export_dir), exist_ok=True)
+        except OSError:
+            pass
         _set_output(self, "ProjectName", self.project_name)
         _set_output(self, "ExportDir", self.export_dir)
         _set_output(self, "Seed", str(self.global_seed))

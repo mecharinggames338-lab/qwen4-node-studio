@@ -58,14 +58,21 @@ def _get_socket_value(socket):
     if socket is None:
         return None
     if socket.links:
-        return socket.links[0].from_socket.default_value
-    return socket.default_value
+        from_socket = socket.links[0].from_socket
+        # Virtual / data sockets lack default_value; guard against AttributeError.
+        if hasattr(from_socket, "default_value"):
+            return from_socket.default_value
+        return None
+    if hasattr(socket, "default_value"):
+        return socket.default_value
+    return None
 
 
 def _set_output(node, name, value):
     """Write a value into an output socket."""
     sock = node.outputs.get(name)
-    if sock is not None:
+    # Guard: virtual / data sockets lack default_value; never crash on them.
+    if sock is not None and hasattr(sock, "default_value"):
         sock.default_value = value
     # Mirror the value into the per-node live preview (text / image thumbnail).
     capture_output(node, name, value)

@@ -36,14 +36,21 @@ def _get_socket_value(socket):
     if socket is None:
         return ""
     if socket.links:
-        return socket.links[0].from_socket.default_value
-    return socket.default_value
+        from_socket = socket.links[0].from_socket
+        # Virtual / data sockets lack default_value; guard against AttributeError.
+        if hasattr(from_socket, "default_value"):
+            return from_socket.default_value
+        return ""
+    if hasattr(socket, "default_value"):
+        return socket.default_value
+    return ""
 
 
 def _set_output(node, name, value):
     """Write a string value into an output socket."""
     sock = node.outputs.get(name)
-    if sock is not None:
+    # Guard: virtual / data sockets lack default_value; never crash on them.
+    if sock is not None and hasattr(sock, "default_value"):
         sock.default_value = value
     # Mirror the value into the per-node live preview (text / image thumbnail).
     capture_output(node, name, value)
@@ -463,7 +470,10 @@ class Qwen4NodeGameDevPrep(Qwen4Node):
         obj_socket = self.inputs.get("Object")
         target_obj = None
         if obj_socket and obj_socket.links:
-            target_obj = obj_socket.links[0].from_socket.default_value
+            from_socket = obj_socket.links[0].from_socket
+            # Guard: the linked output may be a virtual socket without default_value.
+            if hasattr(from_socket, "default_value"):
+                target_obj = from_socket.default_value
         if target_obj is None:
             target_obj = bpy.context.active_object
 
