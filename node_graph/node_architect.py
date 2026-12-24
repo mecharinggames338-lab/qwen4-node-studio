@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Qwen4 Comfy & Node Studio - AI Graph Architect (v2.0)."""
+"""Qwen4 Comfy & Node Studio - AI Graph Architect (v2.1)."""
 
 import json
 import re
@@ -9,61 +9,134 @@ import urllib.request
 
 import bpy
 
+from . import node_registry
 from .llm_client import AsyncLLMTask
 from .node_base import Qwen4Node
 
-_NODE_CATALOGUE = """\
-NODE TYPES (46):
-1. Qwen4NodePrompt - Out:[0]"Prompt"(str) Props:prompt_text(str)
-2. Qwen4NodeSceneContext - Out:[0]"Context"(str) Props:include_selected(bool)
-3. Qwen4NodeViewportVision - Out:[0]"Image"(str) Props:resolution_pct(int)
-4. Qwen4NodeReferenceImage - Out:[0]"Image"(str) Props:image_path(str, FILE_PATH). Loads a reference image from disk, downscales it to <=1024px and emits a Base64 PNG for the LLM Generator or Geometry Nodes Builder.
-5. Qwen4NodeMultiViewVision - In:[0]"Target"(obj) Out:[0]"Image"(str). Captures the target object from 4 angles (Front, Back, Left, Iso 3/4) via OpenGL viewport render, stitches into a 2x2 grid (1024x1024) and emits Base64 PNG. Creates and removes a temporary camera.
-6. Qwen4NodeLLM - In:[0]"Prompt",[1]"Context",[2]"Image"(str) Out:[0]"Code"(str) Props:mode(enum),temperature(float),api_url(str),model_name(str)
-7. Qwen4NodeExecCode - In:[0]"Code"(str) Out:[0]"Result",[1]"Log"(str) Props:max_retries(int),save_to_text(bool)
-8. Qwen4NodeGameDevPrep - In:[0]"Object"(obj) Out:[0]"Result"(str) Props:do_smart_uv,do_normals,do_color_id,do_collision(bool),uv_island_margin(float)
-9. Qwen4NodeSelectObject - Out:[0]"Object"(obj) Props:target_object(obj)
-10. Qwen4NodePromptCombiner - In:[0]"Main Prompt",[1]"Style / Rules"(str) Out:[0]"Combined"(str) Props:style_preset(enum:CUSTOM,GAMEDEV,STYLIZED,GEONODES,HARDSURFACE),style_text(str)
-11. Qwen4NodeGeoNodes - In:[0]"Prompt",[1]"Context"(str),[2]"Target"(obj) Out:[0]"Code"(str)
-12. Qwen4NodeShaderPBR - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
-13. Qwen4NodeAutoRig - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str)
-14. Qwen4NodeVisionCritic - In:[0]"Prompt"(str),[1]"Code"(str),[2]"Image"(str) Out:[0]"Code"(str)
-15. Qwen4NodeMeshPolish - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:add_bevel,weighted_normals,pivot_to_bottom(bool)
-16. Qwen4NodeBatchExport - In:[0]"Target"(obj) Props:export_dir(str),export_format(enum:FBX,GLB),reset_location(bool)
-17. Qwen4NodeAutoLOD - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:quadrangulate(bool),generate_lods(bool),lod1_ratio(float),lod2_ratio(float). Retopo (tris->quads) and creates decimated <Name>_LOD1 / <Name>_LOD2 copies in the same collection.
-18. Qwen4NodeTextureBaker - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:bake_dir(str,DIR_PATH),resolution(enum:1024,2048,4096),bake_normal(bool),bake_ao(bool). Bakes Normal/AO maps with Cycles (GPU, 32 samples) into PNG files.
-19. Qwen4NodeVariantLoop - In:[0]"Prompt"(str),[1]"Context"(str) Out:[0]"LastObject"(obj) Props:variant_count(int,min=2,max=6,default=3),spacing_x(float,default=2.5). Generates multiple unique object variants in a loop, each offset along X and named _Var01, _Var02, etc.
-20. Qwen4NodeAnimator - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:frame_start(int,default=1),frame_end(int,default=120),loop_anim(bool,default=True). Generates keyframe animations via LLM (keyframe_insert, pose.bones for armatures, CYCLES F-Curve modifier for looping).
-21. Qwen4NodeImagePreview - In:[0]"Image"(str) Out:[0]"Image"(str). Decodes an incoming Base64 PNG into a Blender image datablock and renders it inline as a thumbnail in the node, so vision captures can be inspected visually.
-22. Qwen4NodeIterativeRefiner - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Target"(obj) Props:iterations(int,min=1,max=4,default=2). Vision-guided 360-degree refiner: captures the target from 4 angles, asks the LLM to critique and emit corrected bpy code, applies it, and repeats until PASS or the iteration budget is spent.
-23. Qwen4NodeStudioLightCam - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:api_url(str),model_name(str). Generates a Blender 5.1 bpy script via LLM that builds a 3-point Area-light rig (Key/Fill/Rim with colour temperature and wattage), configures the World background and creates a 'Qwen4_Camera' aimed at the target centre with focal length and Depth of Field.
-24. Qwen4NodePhysicsSim - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:sim_type(enum:CLOTH,RIGID_ACTIVE,COLLISION),target_frame(int,min=1,max=250,default=40),apply_to_mesh(bool,default=True). Adds a cloth / rigid-body / collision modifier to the target, scrubs the timeline to target_frame and bakes the deformation into the mesh.
-25. Qwen4NodeRenderOutput - In:[0]"Target"(obj) Out:[0]"Image"(str) Props:output_dir(str,DIR_PATH),samples(int,min=8,max=512,default=64),add_bloom(bool,default=True). Renders the frame with Cycles (GPU, OpenImageDenoise), optionally adds a FOG_GLOW Glare node for bloom, saves a PNG and emits it as Base64 for an Image Preview node.
-26. Qwen4NodeVFXParticles - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:vfx_type(enum:SPARKS,STEAM,FALLING),particle_count(int,min=10,max=5000,default=200),frame_start(int,default=1),frame_end(int,default=60). Adds a particle system to the target with a smooth icosphere instance, NEWTON physics, per-preset spread speed, gravity (negative for steam) and lifetime.
-27. Qwen4NodeSurfaceScatter - In:[0]"Surface"(obj),[1]"Instance"(obj) Out:[0]"Surface"(obj) Props:density(float,min=0.1,max=500,default=15),min_scale(float,default=0.7),max_scale(float,default=1.3),seed(int,default=42). Builds a Geometry Nodes modifier that distributes Poisson points on the surface, instances the object with random scale/Z-rotation and joins it back with the original surface.
-28. Qwen4NodeVideoRender - In:[0]"Target"(obj) Out:[0]"PreviewImage"(str) Props:output_dir(str,DIR_PATH),engine(enum:BLENDER_EEVEE,CYCLES),samples(int,min=8,max=256,default=32). Renders the animation to FFMPEG MPEG4/H264 (qwen4_anim.mp4) and emits the current frame as a Base64 PNG preview for an Image Preview node.
-29. Qwen4NodePBRFolderLoader - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:tex_dir(str,DIR_PATH),uv_scale(float,min=0.1,max=50,default=1),use_displacement(bool,default=False). Scans a folder for PBR maps (albedo/normal/rough/metal/ao/disp by filename), builds a full Principled BSDF + Texture Coordinate + Mapping + Normal Map tree (Non-Color for all maps except albedo) and assigns the material to the target.
-30. Qwen4NodeChatRefiner - In:[0]"Code"(str) Out:[0]"Code"(str) Props:followup_prompt(str). Non-blocking: takes the incoming code (resolving QWEN4_TEXT:), asks the LLM for a surgical point-edit that preserves existing geometry, and stores the updated code. Passes the original through on error.
-31. Qwen4NodeTerrainBuilder - In:[0]"Prompt"(str) Out:[0]"Code"(str) Props:api_url(str),model_name(str). Non-blocking: LLM generates a procedural terrain (dense grid / Geometry Nodes noise displacement) plus a height- and slope-based biome shader (grass/dirt/rock/snow via ShaderNodeNewGeometry).
-32. Qwen4NodeBooleanKitbash - In:[0]"Base"(obj),[1]"Cutter"(obj) Out:[0]"Base"(obj) Props:operation(enum:DIFFERENCE,UNION,INTERSECT),apply_bool(bool,default=True). Adds a BOOLEAN modifier to Base using Cutter; when apply_bool, bakes the modifier and hides the cutter.
-33. Qwen4NodeClonerArray - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:clone_mode(enum:LINEAR,RADIAL),count(int,min=2,max=64,default=6),offset_or_radius(float,default=2). Creates a linear row or radial circle of linked copies of the target.
-34. Qwen4NodeCameraSwitcher - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:cam_count(int,min=2,max=4,default=3),switch_interval(int,min=10,max=120,default=30). Creates cam_count cameras around the target (wide/close/low/side) with TRACK_TO and binds them to timeline markers every switch_interval frames for automatic camera cuts on render.
-35. Qwen4NodeCurveArchitect - In:[0]"Prompt"(str),[1]"Target"(obj) Out:[0]"Code"(str) Props:api_url(str),model_name(str). Non-blocking: LLM generates curve splines and pipes (bpy.data.curves.new(type='CURVE'), BEZIER splines, bevel_depth/bevel_resolution) routed around the Target object.
-36. Qwen4NodeGreebleDetailer - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:subdiv_level(int,min=1,max=3,default=2),extrude_height(float,min=0.005,max=0.5,default=0.03),seed(int,default=7). Builds a Geometry Nodes modifier that subdivides faces, randomly selects polygons (Boolean Random Value) and extrudes them in two levels for layered sci-fi panel/vent greeble.
-37. Qwen4NodeSymmetryMirror - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:axis(enum:X,Y,Z,default=X),bisect_cut(bool,default=True),apply_mod(bool,default=True). Adds a MIRROR modifier (use_clip); bisect_cut cuts the geometry on the mirror axis so half-meshes join cleanly; apply_mod bakes the modifier and recalculates normals.
-38. Qwen4NodeVoxelRemesh - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:voxel_size(float,min=0.005,max=0.5,default=0.02),smooth_iterations(int,min=0,max=20,default=4). Runs a voxel remesh at the given size, then (when smooth_iterations > 0) applies a SMOOTH modifier and enables smooth shading.
-39. Qwen4NodeMultiMatBaker - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:bake_dir(str,DIR_PATH),resolution(enum:1024,2048,4096,default=2048). Creates an AtlasUV layer (smart-projected + island-scaled), bakes the combined DIFFUSE colour map of all materials into one PNG atlas with Cycles (GPU) under bake_dir.
-40. Qwen4NodeSceneOrganizer - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:collection_name(str,default="Qwen4_Asset_Group"),create_parent_empty(bool,default=True). Moves the target and any UCX_<name> collision mesh into a dedicated collection and optionally parents them to an Empty at the asset base so the prefab transforms as one unit.
-41. Qwen4NodeBatchQueue - Out:[0]"Prompt"(str),[1]"Target"(obj) Props:text_block(Text datablock, one task per line),spacing_x(float,default=2.5). Non-blocking batch: for each non-empty line of the Text block, requests an object generation from the LLM (offset along X by index*spacing_x, named Batch_01, Batch_02, ...) and executes the code.
-42. Qwen4NodeAssetMarker - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:mark_object(bool,default=True),mark_materials(bool,default=True),asset_tags(str,default="Qwen4, AI_Generated"). Marks the object and its materials as Blender assets (asset_mark + preview + tags) so they appear in the Asset Browser.
-43. Qwen4NodeGlobalHub - Out:[0]"ProjectName"(str),[1]"ExportDir"(str),[2]"Seed"(str) Props:project_name(str,default="Qwen4_Asset"),export_dir(str,DIR_PATH,default="//exports"),global_seed(int,default=42). Broadcasts shared project parameters (name, export directory, random seed) to multiple graph branches at once.
-44. Qwen4NodeWorldEnv - Out:[0]"Code"(str) Props:env_mode(enum:PHYSICAL_SKY,STUDIO_DARK,CYBER_NEON,default=PHYSICAL_SKY),sun_elevation(float,min=-10,max=90,default=25),strength(float,min=0.1,max=10,default=1). Configures scene.world.node_tree: PHYSICAL_SKY builds a physical-sky texture (sun elevation in degrees); STUDIO_DARK and CYBER_NEON build a procedural vertical gradient (TexCoord + ColorRamp + Background).
-45. Qwen4NodeAudioReactor - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:audio_path(str,FILE_PATH),drive_channel(enum:SCALE,LOC_Z,ROT_Z,default=SCALE),low_freq(float,default=20),high_freq(float,default=160),amplitude(float,default=0.5). Bakes an audio file's amplitude envelope into the target's transform F-Curves (scale pulse / Z bounce / Z spin) and adds a sound strip to the sequencer for preview.
-46. Qwen4NodePoseController - In:[0]"Target"(obj) Out:[0]"Target"(obj) Props:pose_action(enum:RESET,FLIP_X,SAVE_ASSET,default=RESET),pose_name(str,default="Qwen4_Pose"). Armature pose tool: RESET restores rest-pose transforms, FLIP_X mirrors the pose across X (pose.copy + pose.paste flipped), SAVE_ASSET marks the pose as a Pose Asset.
-"""
+# ---------------------------------------------------------------------------
+# Dynamic node catalogue - built from the live node registry (no manual list)
+# ---------------------------------------------------------------------------
+
+# The Graph Generator is the architect itself; it is never offered to the LLM.
+_ARCHITECT_BL_IDNAME = "Qwen4NodeGraphGenerator"
+
+_SOCKET_TYPE_ABBR = {"String": "str", "Object": "obj"}
+_NODE_BASE_PROPS = None  # cached identifiers of bpy.types.Node RNA props
+
+
+def _short_socket_type(sock_info):
+    """Map a registry socket type to the compact catalogue token."""
+    return _SOCKET_TYPE_ABBR.get(sock_info.short_type, sock_info.short_type.lower())
+
+
+def _enum_identifiers(prop):
+    """Return enum item identifiers, tolerating dynamic enums."""
+    try:
+        return [it.identifier for it in prop.enum_items]
+    except Exception:  # noqa: BLE001
+        try:
+            return [it.identifier for it in prop.enum_items_static]
+        except Exception:  # noqa: BLE001
+            return []
+
+
+def _describe_node_props(bl_idname):
+    """Introspect the settable RNA properties of a registered node class.
+
+    Returns compact descriptors like ``variant_count(int,min=2,max=6,
+    default=3)`` or ``style_preset(enum:A,B,default=A)``.
+    """
+    cls = getattr(bpy.types, bl_idname, None)
+    if cls is None:
+        return []
+    global _NODE_BASE_PROPS
+    if _NODE_BASE_PROPS is None:
+        _NODE_BASE_PROPS = {p.identifier for p in bpy.types.Node.bl_rna.properties}
+    out = []
+    for prop in cls.bl_rna.properties:
+        ident = prop.identifier
+        if ident in _NODE_BASE_PROPS or prop.is_readonly:
+            continue
+        ptype = prop.type
+        try:
+            if ptype == "ENUM":
+                items = _enum_identifiers(prop)
+                if items:
+                    desc = f"{ident}(enum:{','.join(items)})"
+                else:
+                    desc = f"{ident}(enum)"
+                if prop.default is not None:
+                    desc += f",default={prop.default}"
+                out.append(desc)
+            elif ptype in ("INT", "FLOAT"):
+                extras = []
+                if prop.hard_min > -1e9:
+                    extras.append(f"min={prop.hard_min:g}")
+                if prop.hard_max < 1e9:
+                    extras.append(f"max={prop.hard_max:g}")
+                extras.append(f"default={prop.default:g}")
+                out.append(f"{ident}({ptype.lower()}," + ",".join(extras) + ")")
+            elif ptype == "BOOLEAN":
+                desc = f"{ident}(bool)"
+                if not prop.default:
+                    desc += ",default=False"
+                out.append(desc)
+            elif ptype == "STRING":
+                desc = f"{ident}(str)"
+                d = prop.default
+                if d and len(d) <= 40:
+                    desc += f",default={d!r}"
+                out.append(desc)
+            elif ptype == "POINTER":
+                ftype = getattr(prop.fixed_type, "identifier", "") or ""
+                token = _SOCKET_TYPE_ABBR.get(ftype, ftype.lower() or "ptr")
+                out.append(f"{ident}({token})")
+            # COLLECTION and other container props are not graph-relevant.
+        except Exception:  # noqa: BLE001, S112 - property introspection is best-effort
+            continue
+    return out
+
+
+def _build_node_catalogue():
+    """Build the node-type catalogue dynamically from the live registry.
+
+    Every registered ``Qwen4Node*`` class (except the Graph Generator itself)
+    contributes one numbered line: bl_idname, input/output sockets (name +
+    type) and its settable RNA properties with defaults/ranges.  Future node
+    classes are picked up automatically - there is no manual list to keep in
+    sync.  Returns ``(catalogue_text, node_count)``.
+    """
+    registry = node_registry.get_registry()
+    lines = []
+    for bl_idname in sorted(registry):
+        if bl_idname == _ARCHITECT_BL_IDNAME:
+            continue
+        info = registry[bl_idname]
+        parts = [bl_idname]
+        if info.inputs:
+            ins = ",".join(
+                f'[{i}]"{s.name}"({_short_socket_type(s)})'
+                for i, s in enumerate(info.inputs))
+            parts.append(f"In:[{ins}]")
+        if info.outputs:
+            outs = ",".join(
+                f'[{i}]"{s.name}"({_short_socket_type(s)})'
+                for i, s in enumerate(info.outputs))
+            parts.append(f'Out:[{outs}]')
+        props = _describe_node_props(bl_idname)
+        if props:
+            parts.append("Props:" + ",".join(props))
+        desc = (info.description or "").strip()
+        if desc:
+            if len(desc) > 180:
+                desc = desc[:177] + "..."
+            parts.append(desc)
+        lines.append(f"{len(lines) + 1}. " + " - ".join(parts))
+    header = f"NODE TYPES ({len(lines)}):"
+    return header + "\n" + "\n".join(lines), len(lines)
 
 # Few-shot graph examples (verified socket names) so the model learns the
-# mandatory pipeline shapes. Locations are illustrative only - _auto_layout
+# mandatory pipeline shapes. Locations are illustrative only - auto_layout_graph
 # re-positions every node topologically after the build.
 _FEWSHOT_QC = json.dumps({
     "nodes": [
@@ -128,27 +201,37 @@ _FEWSHOT_GAMEDEV = json.dumps({
         {"from_node": 13, "from_socket": "Image", "to_node": 14, "to_socket": "Image"},
     ],
 }, ensure_ascii=False)
-_SYSTEM_PROMPT = (
-    "You are a Blender 5.1 node-graph architect. "
-    "Design a node graph using ONLY the node types listed below. "
-    "\n\n" + _NODE_CATALOGUE + "\n\n"
-    "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
-    "Rules: unique int ids from 0, type=one of 46 bl_idnames, location=[x,y], props optional, links connect socket names by id; from_node/to_node may be an int id (a new node) or a string node name (an existing node on the canvas, Extend mode). "
-    "\n"
-    "MANDATORY PIPELINE RULES - apply to EVERY graph you design:\n"
-    "R1 PROMPT CHAIN: always start with Qwen4NodePrompt; wire its 'Prompt' output into Qwen4NodePromptCombiner 'Main Prompt' and set the style_preset prop (STYLIZED / GAMEDEV / GEONODES / HARDSURFACE); wire 'Combined' into the generator (Qwen4NodeLLM / Qwen4NodeGeoNodes / Qwen4NodeShaderPBR).\n"
-    "R2 VISUAL QC LOOP: after the build Qwen4NodeExecCode ALWAYS add a vision loop - Qwen4NodeMultiViewVision captures the object and its 'Image' output feeds Qwen4NodeImagePreview AND Qwen4NodeVisionCritic 'Image'; the generated code feeds VisionCritic 'Code' and the prompt feeds VisionCritic 'Prompt'; VisionCritic 'Code' then feeds a second Qwen4NodeExecCode that applies the fix. (Qwen4NodeIterativeRefiner is an acceptable one-node alternative.)\n"
-    "R3 GAME-DEV EXPORT: for game assets chain Qwen4NodeMeshPolish -> Qwen4NodeGameDevPrep -> Qwen4NodeBatchExport (set export_format to FBX or GLB).\n"
-    "R4 RENDER & PREVIEW: to present the result set up lighting/world with Qwen4NodeWorldEnv or Qwen4NodeStudioLightCam (its 'Code' output -> Qwen4NodeExecCode), then Qwen4NodeRenderOutput or Qwen4NodeVideoRender -> Qwen4NodeImagePreview.\n"
-    "\n"
-    "Other nodes (use when the request calls for them): Qwen4NodeSceneContext, Qwen4NodeViewportVision, Qwen4NodeReferenceImage, Qwen4NodeSelectObject, Qwen4NodeAutoLOD, Qwen4NodeTextureBaker, Qwen4NodeVariantLoop, Qwen4NodeAnimator, Qwen4NodePhysicsSim, Qwen4NodeVFXParticles, Qwen4NodeSurfaceScatter, Qwen4NodePBRFolderLoader, Qwen4NodeChatRefiner, Qwen4NodeTerrainBuilder, Qwen4NodeBooleanKitbash, Qwen4NodeClonerArray, Qwen4NodeCameraSwitcher, Qwen4NodeBatchQueue, Qwen4NodeAssetMarker, Qwen4NodeGlobalHub, Qwen4NodeAudioReactor, Qwen4NodePoseController, Qwen4NodeCurveArchitect, Qwen4NodeGreebleDetailer, Qwen4NodeSymmetryMirror, Qwen4NodeVoxelRemesh, Qwen4NodeMultiMatBaker, Qwen4NodeSceneOrganizer.\n"
-    "\n"
-    "EXAMPLE 1 - stylized character with a 360-degree visual QC loop (R1+R2):\n"
-    + _FEWSHOT_QC + "\n\n"
-    "EXAMPLE 2 - hard-surface game asset: visual QC + UE5 export + rendered preview (R1+R2+R3+R4):\n"
-    + _FEWSHOT_GAMEDEV + "\n\n"
-    "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
-)
+
+
+def _get_system_prompt():
+    """Assemble the system prompt with the dynamic catalogue (built lazily).
+
+    The catalogue is rebuilt from the live registry on every call, so newly
+    registered node classes are immediately visible to the architect.
+    """
+    catalogue, count = _build_node_catalogue()
+    return (
+        "You are a Blender 5.1 node-graph architect. "
+        "Design a node graph using ONLY the node types listed below. "
+        "\n\n" + catalogue + "\n\n"
+        "Return ONLY valid JSON: {\"nodes\":[{\"id\":0,\"type\":\"...\",\"location\":[x,y],\"props\":{}}],\"links\":[{\"from_node\":0,\"from_socket\":\"...\",\"to_node\":1,\"to_socket\":\"...\"}]}\n"
+        f"Rules: unique int ids from 0, type=one of the {count} bl_idnames listed above, "
+        "location=[x,y], props optional, links connect sockets by name (or by "
+        "integer socket index); from_node/to_node may be an int id (a new node) "
+        "or a string node name (an existing node on the canvas, Extend mode). "
+        "\n"
+        "MANDATORY PIPELINE RULES - apply to EVERY graph you design:\n"
+        "R1 PROMPT CHAIN: always start with Qwen4NodePrompt; wire its 'Prompt' output into Qwen4NodePromptCombiner 'Main Prompt' and set the style_preset prop (STYLIZED / GAMEDEV / GEONODES / HARDSURFACE); wire 'Combined' into the generator (Qwen4NodeLLM / Qwen4NodeGeoNodes / Qwen4NodeShaderPBR).\n"
+        "R2 VISUAL QC LOOP: after the build Qwen4NodeExecCode ALWAYS add a vision loop - Qwen4NodeMultiViewVision captures the object and its 'Image' output feeds Qwen4NodeImagePreview AND Qwen4NodeVisionCritic 'Image'; the generated code feeds VisionCritic 'Code' and the prompt feeds VisionCritic 'Prompt'; VisionCritic 'Code' then feeds a second Qwen4NodeExecCode that applies the fix. (Qwen4NodeIterativeRefiner is an acceptable one-node alternative.)\n"
+        "R3 GAME-DEV EXPORT: for game assets chain Qwen4NodeMeshPolish -> Qwen4NodeGameDevPrep -> Qwen4NodeBatchExport (set export_format to FBX or GLB).\n"
+        "R4 RENDER & PREVIEW: to present the result set up lighting/world with Qwen4NodeWorldEnv or Qwen4NodeStudioLightCam (its 'Code' output -> Qwen4NodeExecCode), then Qwen4NodeRenderOutput or Qwen4NodeVideoRender -> Qwen4NodeImagePreview.\n"
+        "\n"
+        "EXAMPLE 1 - stylized character with a 360-degree visual QC loop (R1+R2):\n"
+        + _FEWSHOT_QC + "\n\n"
+        "EXAMPLE 2 - hard-surface game asset: visual QC + UE5 export + rendered preview (R1+R2+R3+R4):\n"
+        + _FEWSHOT_GAMEDEV + "\n\n"
+        "No Qwen4NodeGraphGenerator. No markdown. ONLY JSON.\n"
+    )
 
 
 def _extract_json(text):
@@ -165,6 +248,114 @@ def _extract_json(text):
             d -= 1
             if d == 0: return text[s:i+1]
     return text
+
+
+def _validate_graph(gd, existing_map=None):
+    """Validate an LLM graph description against the live node registry.
+
+    Checks performed:
+      - ``nodes`` is a non-empty list of objects, each with a unique int
+        ``id`` and a ``type`` that exists in the registry (bl_idname check).
+      - ``links`` reference known nodes (int id of a new node, or string
+        name of an existing node in Extend mode) and their sockets by
+        name or by in-range integer index.
+
+    Returns a list of human-readable error strings; an empty list means the
+    graph is valid and can be built.
+    """
+    errors = []
+    if not isinstance(gd, dict):
+        return ["graph root must be a JSON object"]
+
+    nodes = gd.get("nodes")
+    if not isinstance(nodes, list) or not nodes:
+        return ["'nodes' must be a non-empty list"]
+
+    registry = node_registry.get_registry()
+    id_map = {}
+    for i, nd in enumerate(nodes):
+        if not isinstance(nd, dict):
+            errors.append(f"nodes[{i}] must be an object")
+            continue
+        nid, ntype = nd.get("id"), nd.get("type", "")
+        if not isinstance(nid, int) or isinstance(nid, bool):
+            errors.append(f"nodes[{i}].id must be an int, got {nid!r}")
+        elif nid in id_map:
+            errors.append(f"duplicate node id {nid}")
+        else:
+            id_map[nid] = nd
+        if ntype == _ARCHITECT_BL_IDNAME:
+            errors.append(
+                f"nodes[{i}].type '{ntype}' is forbidden (the architect node)")
+        elif ntype not in registry:
+            errors.append(
+                f"nodes[{i}].type '{ntype}' is not a registered node type")
+
+    links = gd.get("links", [])
+    if not isinstance(links, list):
+        errors.append("'links' must be a list")
+        links = []
+
+    for i, ld in enumerate(links):
+        if not isinstance(ld, dict):
+            errors.append(f"links[{i}] must be an object")
+            continue
+        fn, tn = ld.get("from_node"), ld.get("to_node")
+        fs, ts = ld.get("from_socket"), ld.get("to_socket")
+
+        # Resolve the source node and its output socket names.
+        if isinstance(fn, int) and not isinstance(fn, bool):
+            src_nd = id_map.get(fn)
+            if src_nd is None:
+                errors.append(f"links[{i}]: from_node id {fn} not found in 'nodes'")
+                continue
+            info = registry.get(src_nd.get("type", ""))
+            src_names = [s.name for s in info.outputs] if info else []
+            src_label = f"node {fn}"
+        elif isinstance(fn, str) and existing_map and fn in existing_map:
+            src_names = [s.name for s in existing_map[fn].outputs]
+            src_label = f"existing node '{fn}'"
+        else:
+            errors.append(
+                f"links[{i}]: from_node {fn!r} does not reference a known node")
+            continue
+
+        # Resolve the target node and its input socket names.
+        if isinstance(tn, int) and not isinstance(tn, bool):
+            dst_nd = id_map.get(tn)
+            if dst_nd is None:
+                errors.append(f"links[{i}]: to_node id {tn} not found in 'nodes'")
+                continue
+            info = registry.get(dst_nd.get("type", ""))
+            dst_names = [s.name for s in info.inputs] if info else []
+            dst_label = f"node {tn}"
+        elif isinstance(tn, str) and existing_map and tn in existing_map:
+            dst_names = [s.name for s in existing_map[tn].inputs]
+            dst_label = f"existing node '{tn}'"
+        else:
+            errors.append(
+                f"links[{i}]: to_node {tn!r} does not reference a known node")
+            continue
+
+        # Socket references: a name (str) or an integer index.
+        for ref, names, side, label in (
+                (fs, src_names, "from_socket", src_label),
+                (ts, dst_names, "to_socket", dst_label)):
+            if isinstance(ref, int) and not isinstance(ref, bool):
+                if not 0 <= ref < len(names):
+                    errors.append(
+                        f"links[{i}]: {side} index {ref} out of range for "
+                        f"{label} ({len(names)} sockets)")
+            elif isinstance(ref, str):
+                if ref not in names:
+                    errors.append(
+                        f"links[{i}]: {side} '{ref}' not found on {label} "
+                        f"(available: {', '.join(names) or 'none'})")
+            else:
+                errors.append(
+                    f"links[{i}]: {side} must be a socket name or index, "
+                    f"got {ref!r}")
+    return errors
 
 
 # Module-level guard: only one AI Architect build may run at a time.
@@ -269,7 +460,7 @@ def _build_graph(tree, gd, existing_map=None):
     return len(c), lc, list(c.values())
 
 
-def _auto_layout(tree, new_nodes, base_x=0.0, x_step=380.0, y_step=280.0):
+def auto_layout_graph(tree, new_nodes, base_x=0.0, x_step=380.0, y_step=280.0):
     """Topological column layout so nodes and links never overlap.
 
     Depth = dependency distance from inputs to outputs (iterative relaxation
@@ -374,7 +565,7 @@ def _group_into_frames(tree, nodes, margin=40.0):
     member nodes (with *margin* padding); the nodes are then parented to it.
     Parenting rebases each child ``location`` to ``absolute - frame.location``
     while preserving its on-canvas position, so the layout set by
-    :func:`_auto_layout` is kept. Frames are skipped by the executor, the
+    :func:`auto_layout_graph` is kept. Frames are skipped by the executor, the
     serializer and the auto-arrange operator.
     """
     if not nodes:
@@ -407,16 +598,19 @@ def _group_into_frames(tree, nodes, margin=40.0):
 
 
 class _ArchitectRunner:
-    """Timer-driven, non-blocking AI graph architect (v2.0).
+    """Timer-driven, non-blocking AI graph architect (v2.1).
 
     Runs the LLM request in a background thread (``AsyncLLMTask``) and polls
     it via ``bpy.app.timers`` so the Blender UI never freezes while large
     JSON graphs are generated. While waiting, the status bar shows
     ``"AI Architect проектирует граф... (X.Xс)"``.
 
-    On a JSON parse error the runner retries once, sending the
-    ``JSONDecodeError`` text back to the model. After a successful parse the
-    graph is built on the main thread and re-laid-out topologically.
+    Self-correction loop: on a JSON parse error the runner retries once,
+    sending the ``JSONDecodeError`` text back to the model. A parsed graph
+    is then validated against the live node registry (bl_idnames + socket
+    references); validation errors are sent back to the model for up to two
+    correction attempts. A valid graph is built on the main thread and
+    re-laid-out topologically via :func:`auto_layout_graph`.
     """
 
     def __init__(self, tree, gen, scene):
@@ -426,6 +620,7 @@ class _ArchitectRunner:
         self.task = None
         self.messages = []
         self.retry_count = 0
+        self.validation_retries = 0
         self.is_running = False
 
     # -- public API ---------------------------------------------------------
@@ -440,7 +635,7 @@ class _ArchitectRunner:
             user_content = self._extend_prompt(prompt, snapshot, max_x)
 
         self.messages = [
-            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "system", "content": _get_system_prompt()},
             {"role": "user", "content": user_content},
         ]
         self.is_running = True
@@ -495,7 +690,7 @@ class _ArchitectRunner:
         return 0.1 if self.is_running else None
 
     def _process_result(self):
-        """Parse the LLM reply; retry once on JSON error; else build."""
+        """Parse the LLM reply; self-correct on JSON / validation errors."""
         if self.task.error is not None:
             err = self.task.error
             if isinstance(err, urllib.error.URLError):
@@ -524,22 +719,54 @@ class _ArchitectRunner:
             self._finalize(f"AI Architect: invalid JSON ({e})")
             return
 
+        # Validate the graph description (bl_idnames + socket references)
+        # and self-correct up to two times by sending the errors back to
+        # the model.
+        errors = _validate_graph(gd, self._existing_map())
+        if errors:
+            if self.validation_retries < 2:
+                self.validation_retries += 1
+                self.messages.append({"role": "assistant", "content": raw})
+                self.messages.append({
+                    "role": "user",
+                    "content": (
+                        "Your graph JSON failed validation:\n- "
+                        + "\n- ".join(errors[:12])
+                        + "\nFix these issues and return ONLY the corrected "
+                          "JSON."
+                    ),
+                })
+                self._set_status(
+                    f"AI Architect: graph validation failed "
+                    f"({len(errors)} errors), retrying...")
+                self._launch_task()
+                return
+            self._finalize(
+                f"AI Architect: graph validation failed: {errors[0]}")
+            return
+
         self._build_and_finalize(gd)
     
+    def _existing_map(self):
+        """Map existing node names -> nodes for Extend mode (None in Clear)."""
+        if self.gen.clear_existing:
+            return None
+        return {
+            n.name: n for n in self.tree.nodes
+            if n.bl_idname not in (_ARCHITECT_BL_IDNAME, "NodeFrame")
+        }
+
     def _build_and_finalize(self, gd):
-        """Create the graph on the main thread, then lay it out."""
+        """Create the graph on the main thread, then auto-layout it."""
         if self.gen.clear_existing:
             self.gen.location = (-1000, 0)
             for n in [x for x in self.tree.nodes
-                      if x.bl_idname != "Qwen4NodeGraphGenerator"]:
+                      if x.bl_idname != _ARCHITECT_BL_IDNAME]:
                 self.tree.nodes.remove(n)
             existing_map = None
             base_x = 0.0
         else:
-            existing_map = {
-                n.name: n for n in self.tree.nodes
-                if n.bl_idname not in ("Qwen4NodeGraphGenerator", "NodeFrame")
-            }
+            existing_map = self._existing_map()
             _, max_x = _snapshot_existing_nodes(self.tree)
             base_x = 0.0 if max_x is None else max_x + 380.0
 
@@ -548,7 +775,8 @@ class _ArchitectRunner:
             self._finalize("AI Architect: empty graph")
             return
 
-        _auto_layout(self.tree, new_nodes, base_x=base_x)
+        # Automatic topological layout after every successful build.
+        auto_layout_graph(self.tree, new_nodes, base_x=base_x)
         _group_into_frames(self.tree, new_nodes)
         self._finalize(f"Built: {nc} nodes, {lc} links")
 
@@ -579,11 +807,13 @@ class _ArchitectRunner:
 
 
 class Qwen4NodeGraphGenerator(Qwen4Node):
-    """AI Architect v2.0 - builds a node graph from text (non-blocking).
+    """AI Architect v2.1 - builds a node graph from text (non-blocking).
 
     Non-blocking LLM generation (AsyncLLMTask + bpy.app.timers), Extend
     Existing mode (adds nodes to the right of the current graph), topological
-    auto-layout and one automatic JSON retry.
+    auto-layout after every build, a dynamic node catalogue built from the
+    live registry and a self-correction loop (one JSON retry + up to two
+    graph-validation retries).
     """
     bl_idname = "Qwen4NodeGraphGenerator"
     bl_label = "Graph Generator (AI Architect)"
