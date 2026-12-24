@@ -20,6 +20,7 @@ from . import (
     executor,
     history,
     node_architect,
+    node_debugger,
     node_status,
     nodes_ai,
     nodes_builders,
@@ -90,6 +91,8 @@ def _add_qwen4_nodes_to_menu(self, context):
     row = box.row()
     row.operator("node.add_node", text="AI Animation & Keyframes", icon='ANIM').type = "Qwen4NodeAnimator"
     row.operator("node.add_node", text="Graph Generator (AI)", icon='NODETREE').type = "Qwen4NodeGraphGenerator"
+    row = box.row()
+    row.operator("node.add_node", text="Graph Test & Auto-Fix", icon='FILE_REFRESH').type = "Qwen4NodeGraphDebugger"
     row = box.row()
     row.operator("node.add_node", text="Curve & Pipe Architect", icon='CURVE_DATA').type = "Qwen4NodeCurveArchitect"
     row.operator("node.add_node", text="Sci-Fi Greeble & Panels", icon='MOD_EXPLODE').type = "Qwen4NodeGreebleDetailer"
@@ -178,14 +181,18 @@ def register():
     for cls in node_architect.CLASSES:
         safe_register_class(cls)
 
-    # 11. Executor
+    # 11. Graph Debugger (Test & Auto-Fix)
+    for cls in node_debugger.CLASSES:
+        safe_register_class(cls)
+
+    # 12. Executor
     for cls in executor.CLASSES:
         safe_register_class(cls)
 
-    # 12. Add nodes to NODE_MT_add menu
+    # 13. Add nodes to NODE_MT_add menu
     bpy.types.NODE_MT_add.append(_add_qwen4_nodes_to_menu)
 
-    # 13. Start history polling
+    # 14. Start history polling
     history.start_polling()
 
 
@@ -205,43 +212,47 @@ def unregister():
     for cls in reversed(executor.CLASSES):
         safe_unregister_class(cls)
 
-    # 2. Node Architect (AI Graph Generator)
+    # 2. Graph Debugger (Test & Auto-Fix)
+    for cls in reversed(node_debugger.CLASSES):
+        safe_unregister_class(cls)
+
+    # 3. Node Architect (AI Graph Generator)
     for cls in reversed(node_architect.CLASSES):
         safe_unregister_class(cls)
 
-    # 3. v6.0 Audio & Environment Suite nodes
+    # 4. v6.0 Audio & Environment Suite nodes
     for cls in reversed(nodes_v6.CLASSES):
         safe_unregister_class(cls)
 
-    # 4. v4.0 Procedural & Sculpting Suite nodes
+    # 5. v4.0 Procedural & Sculpting Suite nodes
     for cls in reversed(nodes_v4.CLASSES):
         safe_unregister_class(cls)
 
-    # 5. v3.0 Production & Kitbash Suite nodes
+    # 6. v3.0 Production & Kitbash Suite nodes
     for cls in reversed(nodes_v3.CLASSES):
         safe_unregister_class(cls)
 
-    # 6. Extended nodes
+    # 7. Extended nodes
     for cls in reversed(nodes_extended.CLASSES):
         safe_unregister_class(cls)
 
-    # 7. Builder nodes
+    # 8. Builder nodes
     for cls in reversed(nodes_builders.CLASSES):
         safe_unregister_class(cls)
 
-    # 8. AI nodes
+    # 9. AI nodes
     for cls in reversed(nodes_ai.CLASSES):
         safe_unregister_class(cls)
 
-    # 9. Tree type + scene props
+    # 10. Tree type + scene props
     safe_del_scene_property("qwen4_props")
     for cls in reversed(tree.CLASSES):
         safe_unregister_class(cls)
 
-    # 10. Node status / preview operators
+    # 11. Node status / preview operators
     for cls in reversed(node_status.CLASSES):
         safe_unregister_class(cls)
 
-    # 11. Sockets
+    # 12. Sockets
     for cls in reversed(sockets.CLASSES):
         safe_unregister_class(cls)

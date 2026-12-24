@@ -684,6 +684,13 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
             text="Run Selected Node")
         op.force = props.qwen4_force_run if props is not None else False
 
+        # Graph Test & Auto-Fix (static audit + LLM JSON patch)
+        row = layout.row()
+        row.enabled = not is_running
+        row.operator(
+            "qwen4.test_and_fix_graph", icon='FILE_REFRESH',
+            text="Тест и авто-фикс графа")
+
         # Running indicator
         if is_running:
             row = layout.row(align=True)
