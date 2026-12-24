@@ -1006,14 +1006,15 @@ class Qwen4NodeTextureBaker(Qwen4Node):
         """Ensure *obj* has a material whose active image node is *image*."""
         if not obj.data.materials:
             mat = bpy.data.materials.new(name=f"{obj.name}_BakeMat")
-            mat.use_nodes = True
             obj.data.materials.append(mat)
         else:
             mat = obj.data.materials[0]
-            if not mat.use_nodes:
-                mat.use_nodes = True
 
+        # Blender 5.1: materials expose a node tree by default, so the
+        # deprecated ``use_nodes`` toggle is no longer read or set.
         nt = mat.node_tree
+        if nt is None:
+            return
         img_node = None
         for node in nt.nodes:
             if node.type == 'TEX_IMAGE':
@@ -1897,10 +1898,17 @@ class Qwen4NodeRenderOutput(Qwen4Node):
             print(f"[Qwen4] RenderOutput: camera aim failed: {e}")
 
     def _setup_glare(self, scene):
-        """Enable the compositor and insert a FOG_GLOW Glare node."""
-        scene.use_nodes = True
-        tree = scene.node_tree
+        """Insert a FOG_GLOW Glare node into the scene compositor.
+
+        Blender 5.1 removed the legacy ``Scene.node_tree`` compositor tree
+        (compositing moved to ``Scene.compositing_node_group``).  When the
+        legacy tree is unavailable we skip the glare gracefully instead of
+        raising, so the render still completes without bloom.
+        """
+        tree = getattr(scene, "node_tree", None)
         if tree is None:
+            print("[Qwen4] RenderOutput: scene compositor tree unavailable "
+                  "(Blender 5.1 API change); skipping glare/bloom.")
             return
         nodes = tree.nodes
         links = tree.links

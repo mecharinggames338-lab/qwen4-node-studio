@@ -264,9 +264,11 @@ def _ensure_world(scene):
 
 
 def _ensure_world_nodes(world):
-    """Ensure *world* has a node tree; return it."""
-    if world.node_tree is None:
-        world.use_nodes = True
+    """Return the world node tree.
+
+    Blender 5.1 worlds always expose a node tree by default, so the legacy
+    ``world.use_nodes`` toggle (deprecated, removed in 6.0) is no longer set.
+    """
     return world.node_tree
 
 
@@ -608,6 +610,10 @@ class Qwen4NodePoseController(Qwen4Node):
     def execute(self):
         obj = _resolve_object(self, "Target")
         if obj is None or obj.type != 'ARMATURE':
+            _set_output(self, "Target", obj)
+            return
+        if obj.pose is None:
+            # A boneless armature has no pose data; nothing to operate on.
             _set_output(self, "Target", obj)
             return
 

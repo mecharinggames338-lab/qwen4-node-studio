@@ -113,7 +113,7 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Auto-LOD & Retopo", icon='MOD_DECIM').type = "Qwen4NodeAutoLOD"
     row.operator("node.add_node", text="Cycles Texture Baker", icon='IMAGE').type = "Qwen4NodeTextureBaker"
     row = box.row()
-    row.operator("node.add_node", text="Iterative Refiner", icon='MOD_SIMPLE_DEFORM').type = "Qwen4NodeIterativeRefiner"
+    row.operator("node.add_node", text="Iterative Refiner", icon='MOD_SIMPLEDEFORM').type = "Qwen4NodeIterativeRefiner"
     row = box.row()
     row.operator("node.add_node", text="Physics & Cloth Sim", icon='MOD_CLOTH').type = "Qwen4NodePhysicsSim"
     row.operator("node.add_node", text="Cycles Render & Post-FX", icon='CAMERA_DATA').type = "Qwen4NodeRenderOutput"

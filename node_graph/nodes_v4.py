@@ -575,15 +575,16 @@ class Qwen4NodeMultiMatBaker(Qwen4Node):
         """Add a temporary active Image Texture node to every material."""
         if not target.data.materials:
             mat = bpy.data.materials.new(name=f"{target.name}_BakeMat")
-            mat.use_nodes = True
             target.data.materials.append(mat)
         created = []
         for mat in target.data.materials:
             if mat is None:
                 continue
-            if not mat.use_nodes:
-                mat.use_nodes = True
+            # Blender 5.1: materials expose a node tree by default; the
+            # deprecated ``use_nodes`` toggle is no longer read or set.
             nt = mat.node_tree
+            if nt is None:
+                continue
             img_node = nt.nodes.new(type='ShaderNodeTexImage')
             img_node.image = image
             img_node.location = (-600, -300)
