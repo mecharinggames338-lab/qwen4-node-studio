@@ -18,7 +18,7 @@ import traceback
 
 import bpy
 
-from . import node_status
+from . import graph_cache, node_status
 from .node_status import NodeStatus
 
 # ---------------------------------------------------------------------------
@@ -265,7 +265,8 @@ def execute_tree(tree, context=None):
         execution_order = _topological_sort_dfs(tree)
         print(f"[Qwen4 Exec] Execution order: {[n.name for n in execution_order]}")
     except RuntimeError as e:
-        # Cycle detected — mark all nodes as error
+        # Cycle detected — mark all nodes as error and invalidate cache
+        graph_cache.invalidate(tree)
         for node in exec_nodes:
             _set_node_status(node, NodeStatus.ERROR)
             node_status.set_error(node, str(e))
@@ -273,7 +274,22 @@ def execute_tree(tree, context=None):
         _set_scene_status(context, f"ERROR: Cycle detected: {e}")
         return results
 
+    # Cache-aware execution loop
+    cache_hits = 0
+    hash_memo = {}  # shared across the run for efficient recursive hashing
     for node in execution_order:
+        # Check cache for hit (hash-verified against the node's current state)
+        cached_entry = graph_cache.get_cached_if_valid(tree, node, memo=hash_memo)
+        if cached_entry:
+            # Cache hit: restore outputs and skip execution
+            graph_cache.restore(node, cached_entry)
+            _set_node_status(node, NodeStatus.DONE)
+            results.append((node.name, NodeStatus.DONE, "OK (cached)"))
+            _set_scene_status(context, f"↩ {node.name}: skipped (cached)")
+            cache_hits += 1
+            continue
+        
+        # Cache miss: execute node
         _set_node_status(node, NodeStatus.RUNNING)
         _set_scene_status(context, f"Running: {node.name} ({node.bl_idname})")
 
@@ -288,6 +304,12 @@ def execute_tree(tree, context=None):
             _set_node_status(node, NodeStatus.DONE)
             results.append((node.name, NodeStatus.DONE, "OK"))
             _set_scene_status(context, f"✓ {node.name}: OK")
+            
+            # Snapshot for cache (only if node should be cached)
+            if graph_cache.should_cache(node):
+                entry = graph_cache.snapshot(node)
+                if entry:
+                    graph_cache.store_cached(tree, node, entry)
         except Exception:  # noqa: BLE001
             _set_node_status(node, NodeStatus.ERROR)
             error_nodes.add(node)
@@ -313,9 +335,10 @@ def execute_tree(tree, context=None):
 
     done_count = sum(1 for _, s, _ in results if s == NodeStatus.DONE)
     error_count = sum(1 for _, s, _ in results if s == NodeStatus.ERROR)
+    cache_msg = f", {cache_hits} cached" if cache_hits > 0 else ""
     _set_scene_status(
         context,
-        f"Done: {done_count}/{len(results)} OK, {error_count} errors",
+        f"Done: {done_count}/{len(results)} OK, {error_count} errors{cache_msg}",
     )
 
     return results
@@ -396,6 +419,7 @@ class GraphRunner:
 
         self.index = 0
         self.results = []
+        self._hash_memo = {}  # shared recursive-hash memo for this run
         self.error_nodes = set()
         self.gen = None
         self.waiting_task = None
@@ -460,6 +484,18 @@ class GraphRunner:
                 self._finalize()
                 return
 
+            # Check cache for hit (hash-verified against the node's state)
+            node = self.order[self.index]
+            cached_entry = graph_cache.get_cached_if_valid(
+                self.tree, node, memo=self._hash_memo)
+            if cached_entry:
+                # Cache hit: restore outputs and skip execution
+                graph_cache.restore(node, cached_entry)
+                self._record_result(node, NodeStatus.DONE, "OK (cached)")
+                self._set_status(f"↩ {node.name}: skipped (cached)", print_log=True)
+                self.index += 1
+                continue
+            
             self._begin_node()
             # _begin_node either sets waiting_task (network node) or finishes
             # the node synchronously; the loop re-evaluates the state above.
@@ -480,6 +516,12 @@ class GraphRunner:
             try:
                 node.execute()
                 self._record_result(node, NodeStatus.DONE, "OK")
+                
+                # Snapshot for cache (only if node should be cached)
+                if graph_cache.should_cache(node):
+                    entry = graph_cache.snapshot(node)
+                    if entry:
+                        graph_cache.store_cached(self.tree, node, entry)
             except Exception:  # noqa: BLE001
                 self._record_node_error()
             self.gen = None
@@ -511,6 +553,13 @@ class GraphRunner:
         node = self.order[self.index]
         _set_node_status(node, NodeStatus.DONE)
         self._record_result(node, NodeStatus.DONE, "OK")
+        
+        # Snapshot for cache (only if node should be cached)
+        if graph_cache.should_cache(node):
+            entry = graph_cache.snapshot(node)
+            if entry:
+                graph_cache.store_cached(self.tree, node, entry)
+        
         self.gen = None
         self.index += 1
 
@@ -580,6 +629,12 @@ class Qwen4_OT_run_graph(bpy.types.Operator):
     bl_idname = "qwen4.run_graph"
     bl_label = "Run Qwen4 Graph"
     bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
+    
+    force: bpy.props.BoolProperty(
+        name="Force",
+        description="Bypass cache and re-execute all nodes",
+        default=False,
+    )
 
     @classmethod
     def poll(cls, context):
@@ -605,6 +660,10 @@ class Qwen4_OT_run_graph(bpy.types.Operator):
         if props is not None and props.is_running:
             self.report({'WARNING'}, "Graph is already running")
             return {'CANCELLED'}
+        
+        # Invalidate cache if force is True
+        if self.force:
+            graph_cache.invalidate(tree)
 
         runner = GraphRunner(tree, scene)
         if not runner.start():
@@ -626,6 +685,12 @@ class Qwen4_OT_run_selected(bpy.types.Operator):
     bl_idname = "qwen4.run_selected"
     bl_label = "Run Selected Node"
     bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
+    
+    force: bpy.props.BoolProperty(
+        name="Force",
+        description="Bypass cache and re-execute all nodes",
+        default=False,
+    )
 
     @classmethod
     def poll(cls, context):
@@ -660,6 +725,10 @@ class Qwen4_OT_run_selected(bpy.types.Operator):
         if props is not None and props.is_running:
             self.report({'WARNING'}, "Graph is already running")
             return {'CANCELLED'}
+        
+        # Invalidate cache if force is True
+        if self.force:
+            graph_cache.invalidate(tree)
 
         subgraph = _collect_subgraph_nodes(active)
         runner = GraphRunner(tree, scene, nodes=subgraph)

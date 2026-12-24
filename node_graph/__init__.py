@@ -30,6 +30,7 @@ from . import (
     sockets,
     tree,
 )
+from . import graph_cache as graph_cache
 
 # ---------------------------------------------------------------------------
 # Node categories for Shift+A menu (Blender 5.1 compatible)
@@ -193,6 +194,9 @@ def unregister():
     # Stop history polling + clear all histories
     history.stop_polling()
     history.clear_all_histories()
+
+    # Clear the graph execution cache
+    graph_cache.invalidate_all()
 
     # 0. Remove from NODE_MT_add menu
     bpy.types.NODE_MT_add.remove(_add_qwen4_nodes_to_menu)

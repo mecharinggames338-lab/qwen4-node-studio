@@ -5,7 +5,7 @@ Exposes register()/unregister() for idempotent class registration.
 """
 
 from ..utils import safe_register_class, safe_unregister_class
-from . import workspace_manager, node_search_palette
+from . import node_search_palette, workspace_manager
 
 
 def register():

@@ -664,18 +664,25 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         props = getattr(context.scene, 'qwen4_props', None)
         is_running = bool(props.is_running) if props is not None else False
 
+        # Force checkbox (bypass cache)
+        row = layout.row()
+        row.enabled = not is_running
+        row.prop(props, "qwen4_force_run", text="Force (bypass cache)")
+
         # Run button (disabled while a graph is executing)
         row = layout.row()
         row.scale_y = 1.5
         row.enabled = not is_running
-        row.operator("qwen4.run_graph", icon='PLAY', text="Run Graph")
+        op = row.operator("qwen4.run_graph", icon='PLAY', text="Run Graph")
+        op.force = props.qwen4_force_run if props is not None else False
 
         # Run-to-selected button (only the active node + its ancestors)
         row = layout.row()
         row.enabled = not is_running
-        row.operator(
+        op = row.operator(
             "qwen4.run_selected", icon='RESTRICT_SELECT_OFF',
             text="Run Selected Node")
+        op.force = props.qwen4_force_run if props is not None else False
 
         # Running indicator
         if is_running:
@@ -899,6 +906,11 @@ class Qwen4_OT_load_workflow(bpy.types.Operator):
 
         nc, lc = _deserialize_tree(tree, data)
         history.snapshot_tree(tree)
+        
+        # Invalidate cache after tree load
+        from ..node_graph import graph_cache
+        graph_cache.invalidate(tree)
+        
         self.report({'INFO'}, f"Загружено: {nc} нод, {lc} связей")
         return {'FINISHED'}
 

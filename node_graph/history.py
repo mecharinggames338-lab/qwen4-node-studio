@@ -97,6 +97,10 @@ class GraphHistory:
         self.past.append(self._present)
         self._present = current
         self.future.clear()
+        
+        # Cache validity is decided per-node by graph_cache.hash_node()
+        # (RNA props + effective inputs); no whole-tree invalidation needed.
+        
         return True
 
     # -- undo / redo -----------------------------------------------------------
@@ -114,6 +118,11 @@ class GraphHistory:
         finally:
             self._suppress = False
         self._present = data
+        
+        # Invalidate cache on undo
+        from . import graph_cache
+        graph_cache.invalidate(tree)
+        
         _tag_redraw()
         return True
 
@@ -130,6 +139,11 @@ class GraphHistory:
         finally:
             self._suppress = False
         self._present = data
+        
+        # Invalidate cache on redo
+        from . import graph_cache
+        graph_cache.invalidate(tree)
+        
         _tag_redraw()
         return True
 
@@ -146,6 +160,10 @@ class GraphHistory:
         self.past.clear()
         self.future.clear()
         self._present = None
+        
+        # Invalidate all caches (tree is being removed)
+        from . import graph_cache
+        graph_cache.invalidate_all()
 
 
 # ---------------------------------------------------------------------------

@@ -93,6 +93,11 @@ class Qwen4SceneProps(bpy.types.PropertyGroup):
         description="Save a scene backup (qwen4_pre_run_backup.blend) before each graph execution",
         default=True,
     )
+    qwen4_force_run: bpy.props.BoolProperty(
+        name="Force (bypass cache)",
+        description="Bypass execution cache and re-execute all nodes",
+        default=False,
+    )
 
 
 # ---------------------------------------------------------------------------
