@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "qwen4_node_studio"
-version = "6.0.0"
+version = "6.1.0"
 name = "Qwen4 Comfy & Node Studio"
 tagline = "AI-powered node-based 3D content generation pipeline"
 maintainer = "mecharing"

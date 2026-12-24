@@ -18,7 +18,7 @@ from ..bridge import basalt_server
 from ..node_graph import history
 from ..node_graph.executor import get_backup_path
 from ..node_graph.llm_client import CODE_TEXT_DATABLOCK, ERROR_LOG_DATABLOCK
-from ..node_graph.node_architect import _auto_layout
+from ..node_graph.node_architect import auto_layout_graph
 from ..node_graph.tree import get_or_create_tree
 
 # ---------------------------------------------------------------------------
@@ -967,7 +967,7 @@ class Qwen4_OT_auto_layout_graph(bpy.types.Operator):
         for f in frames:
             tree.nodes.remove(f)
         nodes = [n for n in tree.nodes if n.bl_idname != "NodeFrame"]
-        _auto_layout(tree, nodes, 0, 250, 150)
+        auto_layout_graph(tree, nodes, 0, 250, 150)
         history.snapshot_tree(tree)
         self.report({'INFO'}, f"Auto-arranged {len(nodes)} node(s)")
         return {'FINISHED'}

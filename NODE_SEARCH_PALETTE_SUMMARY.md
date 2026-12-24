@@ -1,15 +1,14 @@
 # Node Search Palette — Implementation Summary
 
 ## Overview
-Successfully implemented a ComfyUI/Unreal-style Node Search Palette for the Qwen4 Comfy & Node Studio addon in Blender 5.1.
+Successfully implemented a ComfyUI/Unreal-style Node Search Palette for the Qwen4 Comfy & Node Studio addon in Blender 5.0.
 
 ## What Was Accomplished
 
 ### 1. Core Functionality ✅
 - **Modal popup node-add menu** that can be triggered by:
-  - Double-click on empty canvas
-  - Tab key
-  - Shift+A keymap
+  - Add menu (Shift+A) → "Qwen4: Search Palette"
+  - F3 search → "qwen4_search_palette"
   - Link-drag drop on empty space (auto-connect mode)
 
 - **Real-time filtering** of nodes by name, description, and category
@@ -57,7 +56,7 @@ Created comprehensive test suite (`test_palette.py`):
   - S110: try-except-pass for cleanup operations
   - RUF012: Mutable default for `bl_options` (standard Blender pattern)
 
-### 6. Blender 5.1 API Compliance ✅
+### 6. Blender 5.0 API Compliance ✅
 - Uses `ng.interface.new_socket()` (not deprecated methods)
 - Uses `bpy.context.temp_override()` for context management
 - UTF-8 encoding without BOM
@@ -67,7 +66,7 @@ Created comprehensive test suite (`test_palette.py`):
 
 ### Current Implementation Status
 1. **Drawing**: `_draw_callback` draws rectangles only — text rendering needs to be added
-2. **Keymaps**: Tab/Shift+A keymaps need to be wired in `ui/workspace_manager.py`
+2. **Keymaps**: Palette is accessible via Add menu and F3 search (no dedicated hotkey)
 3. **Link-drag interception**: Modal handler for link-drag release needs implementation
 4. **Socket matching**: `_create_and_link` should use `get_compatible_socket_types()`
 
@@ -153,6 +152,6 @@ The palette is ready for use. Future enhancements should focus on UI polish and 
 ---
 
 **Implementation Date:** 2026-12-24  
-**Blender Version:** 5.1.0  
-**Addon Version:** 6.0.0  
+**Blender Version:** 5.0.0  
+**Addon Version:** 6.1.0  
 **Status:** ✅ Core functionality complete, ready for UI polish

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Node Search Palette — a ComfyUI/Unreal-style quick-add menu for the node editor.
 
-Opens on double-click on empty canvas, Tab, or Shift+A.  Filters nodes by
+Opens via the Add menu (Shift+A) or F3 search.  Filters nodes by
 name/description/category in real-time.  When a link drag is dropped on empty
 space, the palette opens pre-filtered to compatible socket types and
 automatically creates a link after node selection.
