@@ -14,12 +14,14 @@ indicator:
 
 import os
 import tempfile
+import time
 import traceback
 
 import bpy
 
 from . import graph_cache, node_status
 from .node_status import NodeStatus
+from .reroute import is_reroute, resolve_reroute_source
 
 # ---------------------------------------------------------------------------
 # Pre-run scene backup (safety net — v5.0 Asset & Safety Suite)
@@ -59,14 +61,18 @@ def backup_scene():
 def _get_socket_value(socket):
     """Read effective value: linked output first, else own default.
     
-    Handles both string and object sockets correctly.
+    Handles both string and object sockets correctly. Links that originate
+    from a ``NodeReroute`` bend point are resolved through to the real source
+    socket (see :func:`.reroute.resolve_reroute_source`).
     """
     if socket is None:
         return None
     
     # If socket has links, get value from the linked output
     if socket.links:
-        from_socket = socket.links[0].from_socket
+        from_socket = resolve_reroute_source(socket.links[0])
+        if from_socket is None:
+            return None
         # Check if it's an object socket
         if hasattr(from_socket, 'default_value'):
             return from_socket.default_value
@@ -81,6 +87,11 @@ def _get_socket_value(socket):
 def _is_frame(node):
     """True for NodeFrame nodes — visual grouping only, never executed."""
     return node.bl_idname == "NodeFrame"
+
+
+def _is_reroute(node):
+    """True for NodeReroute nodes — pure wire bend points, never executed."""
+    return is_reroute(node)
 
 
 def _set_node_status(node, status):
@@ -129,7 +140,12 @@ def _set_scene_status(context, message: str):
 
 
 def _build_dependency_graph(tree):
-    """Build adjacency list: node → set of nodes it depends on (inputs from)."""
+    """Build adjacency list: node → set of nodes it depends on (inputs from).
+
+    Links that pass through ``NodeReroute`` bend points are resolved through
+    to the real source node, so a reroute never becomes a dependency itself
+    (it has no ``execute()`` and carries no data).
+    """
     deps = {}
     for node in tree.nodes:
         if _is_frame(node):
@@ -137,7 +153,10 @@ def _build_dependency_graph(tree):
         deps[node] = set()
         for inp in node.inputs:
             for link in inp.links:
-                deps[node].add(link.from_node)
+                src = resolve_reroute_source(link)
+                src_node = src.node if src is not None else link.from_node
+                if not _is_reroute(src_node):
+                    deps[node].add(src_node)
     return deps
 
 
@@ -161,7 +180,7 @@ def _topological_sort_dfs(tree):
         order.append(node)
 
     for node in tree.nodes:
-        if _is_frame(node):
+        if _is_frame(node) or _is_reroute(node):
             continue
         if node not in visited:
             dfs(node)
@@ -174,16 +193,22 @@ def _topological_sort_subset(tree, nodes):
 
     Same algorithm as :func:`_topological_sort_dfs` but only considers links
     whose both ends belong to *nodes*, so a sub-graph can be executed without
-    dragging in the rest of the tree.
+    dragging in the rest of the tree. Links crossing ``NodeReroute`` bend
+    points are resolved to their real source node before the membership test.
     """
-    node_set = {n for n in nodes if not _is_frame(n)}
+    node_set = {
+        n for n in nodes
+        if not _is_frame(n) and not _is_reroute(n)
+    }
     deps = {}
     for node in node_set:
         deps[node] = set()
         for inp in node.inputs:
             for link in inp.links:
-                if link.from_node in node_set:
-                    deps[node].add(link.from_node)
+                src = resolve_reroute_source(link)
+                src_node = src.node if src is not None else link.from_node
+                if src_node in node_set:
+                    deps[node].add(src_node)
     visited = set()
     temp_mark = set()
     order = []
@@ -211,7 +236,8 @@ def _collect_subgraph_nodes(node):
     """Return *node* plus every ancestor reachable through input links.
 
     Used by "Run Selected Node": the selected node together with the whole
-    sub-graph feeding into it (transitively via ``link.from_node``).
+    sub-graph feeding into it (transitively via ``link.from_node``). Links
+    crossing ``NodeReroute`` bend points are resolved to the real source node.
     """
     result = []
     seen = set()
@@ -224,8 +250,12 @@ def _collect_subgraph_nodes(node):
         result.append(current)
         for inp in current.inputs:
             for link in inp.links:
-                if link.from_node not in seen:
-                    stack.append(link.from_node)
+                src = resolve_reroute_source(link)
+                src_node = src.node if src is not None else link.from_node
+                if _is_reroute(src_node):
+                    continue
+                if src_node not in seen:
+                    stack.append(src_node)
     return result
 
 
@@ -243,18 +273,18 @@ def execute_tree(tree, context=None):
 
     # Save original colors before execution (frames keep their stage colour)
     for node in tree.nodes:
-        if _is_frame(node):
+        if _is_frame(node) or _is_reroute(node):
             continue
         original_colors[node] = (tuple(node.color), node.use_custom_color)
 
     # Reset all node state (status, error, previews) before a fresh run
     for node in tree.nodes:
-        if _is_frame(node):
+        if _is_frame(node) or _is_reroute(node):
             continue
         node_status.clear_node_state(node)
         _set_node_status(node, NodeStatus.IDLE)
 
-    exec_nodes = [n for n in tree.nodes if not _is_frame(n)]
+    exec_nodes = [n for n in tree.nodes if not _is_frame(n) and not _is_reroute(n)]
     _set_scene_status(
         context,
         f"Executing tree '{tree.name}' "
@@ -278,14 +308,18 @@ def execute_tree(tree, context=None):
     cache_hits = 0
     hash_memo = {}  # shared across the run for efficient recursive hashing
     for node in execution_order:
+        # Reroute bend points carry no data and have no execute() — skip them.
+        if _is_reroute(node):
+            continue
         # Check cache for hit (hash-verified against the node's current state)
         cached_entry = graph_cache.get_cached_if_valid(tree, node, memo=hash_memo)
         if cached_entry:
             # Cache hit: restore outputs and skip execution
             graph_cache.restore(node, cached_entry)
             _set_node_status(node, NodeStatus.DONE)
-            results.append((node.name, NodeStatus.DONE, "OK (cached)"))
-            _set_scene_status(context, f"↩ {node.name}: skipped (cached)")
+            node_status.set_timing(node, 0.0, cached=True)
+            results.append((node.name, NodeStatus.DONE, "Cached (0.00s)"))
+            _set_scene_status(context, f"↩ {node.name}: Cached (0.00s)")
             cache_hits += 1
             continue
         
@@ -299,11 +333,14 @@ def execute_tree(tree, context=None):
                 for area in win.screen.areas:
                     area.tag_redraw()
 
+        t0 = time.perf_counter()
         try:
             node.execute()
+            elapsed = time.perf_counter() - t0
             _set_node_status(node, NodeStatus.DONE)
-            results.append((node.name, NodeStatus.DONE, "OK"))
-            _set_scene_status(context, f"✓ {node.name}: OK")
+            node_status.set_timing(node, elapsed, cached=False)
+            results.append((node.name, NodeStatus.DONE, f"Done ({elapsed:.2f}s)"))
+            _set_scene_status(context, f"✓ {node.name}: Done ({elapsed:.2f}s)")
             
             # Snapshot for cache (only if node should be cached)
             if graph_cache.should_cache(node):

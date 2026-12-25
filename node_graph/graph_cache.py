@@ -20,6 +20,7 @@ import json
 
 from . import node_status
 from .llm_client import resolve_llm_endpoint, store_code_for_transfer
+from .reroute import is_reroute, resolve_reroute_source
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -33,6 +34,7 @@ _SKIP_NODE_PROPS = {
     'last_error', 'attempts_used',
     # Cache-specific props (not part of node logic)
     '_q4_status', '_q4_error', '_q4_preview_text', '_q4_preview_image',
+    '_q4_time', '_q4_time_cached',
     'bridge_running', 'is_running',
 }
 
@@ -73,13 +75,17 @@ def invalidate_all():
 
 
 def _get_socket_value(socket):
-    """Read effective value: linked output first, else own default."""
+    """Read effective value: linked output first, else own default.
+
+    Links that originate from a ``NodeReroute`` bend point are resolved
+    through to the real source socket (see :func:`.reroute.resolve_reroute_source`).
+    """
     if socket is None:
         return ""
     if socket.links:
-        from_socket = socket.links[0].from_socket
+        from_socket = resolve_reroute_source(socket.links[0])
         # Virtual / data sockets lack default_value; guard against AttributeError.
-        if hasattr(from_socket, "default_value"):
+        if from_socket is not None and hasattr(from_socket, "default_value"):
             return from_socket.default_value
         return ""
     if hasattr(socket, "default_value"):
@@ -157,10 +163,17 @@ def _hash_effective_inputs(node, memo=None, visiting=None):
     inputs = {}
     for socket in node.inputs:
         if socket.links:
-            # Linked input: hash the source node's output
+            # Linked input: hash the source node's output. Links crossing a
+            # NodeReroute bend point are resolved to the real source node, so
+            # the hash reflects the true data flow (reroute moves never
+            # invalidate the cache, and reroute chains never break it).
             link = socket.links[0]
-            from_node = link.from_node
-            from_socket = link.from_socket
+            from_socket = resolve_reroute_source(link)
+            from_node = from_socket.node if from_socket is not None else link.from_node
+            if is_reroute(from_node):
+                # Unresolvable reroute chain: fall back to the raw link.
+                from_node = link.from_node
+                from_socket = link.from_socket
             # Recursively hash the source node with cycle guard
             source_hash = hash_node(from_node, memo=memo, visiting=visiting)
             inputs[socket.name] = f"link:{source_hash}:{_hash_socket(from_socket)}"
@@ -192,6 +205,10 @@ def hash_node(node, memo=None, visiting=None):
     
     # Skip frames
     if node.bl_idname == "NodeFrame":
+        return ""
+    
+    # Skip reroute bend points (never executed, never cached)
+    if is_reroute(node):
         return ""
     
     # Cycle detection
@@ -381,9 +398,11 @@ def store_cached(tree, node, entry):
 
 
 def should_cache(node):
-    """Check if *node* should be cached (not in NEVER_CACHE, not a frame)."""
+    """Check if *node* should be cached (not in NEVER_CACHE, not a frame, not a reroute)."""
     if node is None:
         return False
     if node.bl_idname in NEVER_CACHE:
+        return False
+    if is_reroute(node):
         return False
     return node.bl_idname != "NodeFrame"

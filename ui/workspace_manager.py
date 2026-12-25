@@ -19,6 +19,7 @@ from ..node_graph import history
 from ..node_graph.executor import get_backup_path
 from ..node_graph.llm_client import CODE_TEXT_DATABLOCK, ERROR_LOG_DATABLOCK
 from ..node_graph.node_architect import auto_layout_graph
+from ..node_graph.reroute import is_reroute, resolve_reroute_source
 from ..node_graph.tree import get_or_create_tree
 
 # ---------------------------------------------------------------------------
@@ -479,6 +480,7 @@ _SKIP_NODE_PROPS = {
     'mute', 'lock', 'parent', 'warning_propagation', 'inputs',
     'outputs', 'internal_links', 'bl_idname', 'bl_label',
     'last_error', 'attempts_used',
+    '_q4_time', '_q4_time_cached',
 }
 
 
@@ -549,12 +551,25 @@ def _serialize_tree(tree):
         elif node.parent is not None:
             entry["parent"] = node.parent.name
         nodes.append(entry)
-    links = [{
-        "from_node": link.from_node.name,
-        "from_socket": link.from_socket.name,
-        "to_node": link.to_node.name,
-        "to_socket": link.to_socket.name,
-    } for link in tree.links]
+    links = []
+    for link in tree.links:
+        entry = {
+            "from_node": link.from_node.name,
+            "from_socket": link.from_socket.name,
+            "to_node": link.to_node.name,
+            "to_socket": link.to_socket.name,
+        }
+        # Reroute bend points are transparent: when a link originates from a
+        # NodeReroute, also record the *effective* source (the real node
+        # feeding the reroute chain). Deserialization uses it as a fallback
+        # when the reroute node itself is missing from the file, so the data
+        # flow survives even if the visual routing points are dropped.
+        if is_reroute(link.from_node):
+            src = resolve_reroute_source(link)
+            if src is not None and src.node is not None:
+                entry["eff_from_node"] = src.node.name
+                entry["eff_from_socket"] = src.name
+        links.append(entry)
     return {"tree_name": tree.name, "nodes": nodes, "links": links}
 
 
@@ -630,10 +645,17 @@ def _deserialize_tree(tree, data):
     lc = 0
     for ld in data.get("links", []):
         from_node = name_map.get(ld.get("from_node"))
+        from_socket_name = ld.get("from_socket", "")
+        # Fallback: if the raw source node is missing (e.g. a reroute that was
+        # dropped from the file), use the recorded effective source instead so
+        # the data flow is preserved.
+        if from_node is None and ld.get("eff_from_node"):
+            from_node = name_map.get(ld["eff_from_node"])
+            from_socket_name = ld.get("eff_from_socket", from_socket_name)
         to_node = name_map.get(ld.get("to_node"))
         if from_node is None or to_node is None:
             continue
-        out_sock = from_node.outputs.get(ld.get("from_socket", ""))
+        out_sock = from_node.outputs.get(from_socket_name)
         in_sock = to_node.inputs.get(ld.get("to_socket", ""))
         if out_sock is None or in_sock is None:
             continue
@@ -644,6 +666,124 @@ def _deserialize_tree(tree, data):
             pass
 
     return nc, lc
+
+
+# ---------------------------------------------------------------------------
+# Workflow Library (bundled templates + user saves, v7.0)
+# ---------------------------------------------------------------------------
+
+
+def _library_dir():
+    """Absolute path of the add-on's ``workflows/`` library directory."""
+    addon_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(addon_root, "workflows")
+
+
+def _library_names():
+    """Sorted workflow names (file stems) currently stored in the library."""
+    try:
+        return sorted(
+            os.path.splitext(f)[0]
+            for f in os.listdir(_library_dir())
+            if f.lower().endswith(".json")
+        )
+    except OSError:
+        return []
+
+
+def _sanitize_workflow_name(name):
+    """Strip a user-typed workflow name down to a safe file stem."""
+    cleaned = "".join(
+        ch for ch in (name or "").strip()
+        if ch.isalnum() or ch in "-_."
+    )
+    return cleaned.strip(". ")
+
+
+def _library_enum_items(self, context):
+    """Dynamic dropdown items for the workflow library panel."""
+    names = _library_names()
+    if not names:
+        return (("NONE", "— библиотека пуста —", "No saved graphs yet"),)
+    return tuple((n, n, f"Workflow Library: {n}") for n in names)
+
+
+class Qwen4_OT_save_library_workflow(bpy.types.Operator):
+    """Save the current graph into the add-on's Workflow Library."""
+
+    bl_idname = "qwen4.save_library_workflow"
+    bl_label = "Сохранить в библиотеку"
+    bl_options = {'REGISTER'}  # noqa: RUF012
+
+    name: bpy.props.StringProperty(
+        name="Имя",
+        description="Workflow library file name (workflows/<name>.json)",
+        default="graph",
+    )
+
+    def execute(self, context):
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            self.report({'ERROR'}, "Нет графа Qwen4 в сцене")
+            return {'CANCELLED'}
+        stem = _sanitize_workflow_name(self.name)
+        if not stem:
+            self.report({'ERROR'}, "Укажите имя графа")
+            return {'CANCELLED'}
+        try:
+            lib_dir = _library_dir()
+            os.makedirs(lib_dir, exist_ok=True)
+            data = _serialize_tree(tree)
+            path = os.path.join(lib_dir, stem + ".json")
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except OSError as e:
+            self.report({'ERROR'}, f"Не удалось сохранить граф: {e}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Библиотека: сохранено «{stem}»")
+        return {'FINISHED'}
+
+
+class Qwen4_OT_load_library_workflow(bpy.types.Operator):
+    """Load a graph from the add-on's Workflow Library."""
+
+    bl_idname = "qwen4.load_library_workflow"
+    bl_label = "Загрузить из библиотеки"
+    bl_options = {'REGISTER', 'UNDO'}  # noqa: RUF012
+
+    name: bpy.props.EnumProperty(
+        name="Граф",
+        description="Workflow library entry",
+        items=_library_enum_items,
+    )
+
+    def execute(self, context):
+        if not self.name or self.name == "NONE":
+            self.report({'ERROR'}, "Библиотека пуста")
+            return {'CANCELLED'}
+        path = os.path.join(_library_dir(), self.name + ".json")
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            self.report({'ERROR'}, f"Не удалось загрузить граф: {e}")
+            return {'CANCELLED'}
+
+        tree = _get_qwen4_tree(context)
+        if tree is None:
+            tree = get_or_create_tree()
+        if tree is None:
+            self.report({'ERROR'}, "Не удалось создать граф Qwen4")
+            return {'CANCELLED'}
+
+        nc, lc = _deserialize_tree(tree, data)
+        history.snapshot_tree(tree)
+
+        from ..node_graph import graph_cache
+        graph_cache.invalidate(tree)
+
+        self.report({'INFO'}, f"Библиотека: «{self.name}» — {nc} нод, {lc} связей")
+        return {'FINISHED'}
 
 
 class Qwen4_PT_run_graph(bpy.types.Panel):
@@ -721,6 +861,18 @@ class Qwen4_PT_run_graph(bpy.types.Panel):
         row = layout.row(align=True)
         row.operator("qwen4.save_workflow", icon='FILE_TICK', text="Сохранить граф")
         row.operator("qwen4.load_workflow", icon='FILE_REFRESH', text="Загрузить граф")
+
+        # Workflow Library (v7.0) — bundled templates + user saves
+        box = layout.box()
+        box.label(text="Библиотека графов", icon='GROUP')
+        row = box.row(align=True)
+        op = row.operator(
+            "qwen4.save_library_workflow", icon='FILE_TICK', text="Сохранить")
+        row.prop(op, "name", text="")
+        row = box.row(align=True)
+        op = row.operator(
+            "qwen4.load_library_workflow", icon='IMPORT', text="Загрузить")
+        row.prop(op, "name", text="")
 
         # Quick-access utilities (auto-layout, folders, error log)
         box = layout.box()
@@ -1226,6 +1378,8 @@ CLASSES = (
     Qwen4_PT_run_graph,
     Qwen4_OT_save_workflow,
     Qwen4_OT_load_workflow,
+    Qwen4_OT_save_library_workflow,
+    Qwen4_OT_load_library_workflow,
     Qwen4_OT_start_basalt_server,
     Qwen4_OT_stop_basalt_server,
     Qwen4_OT_auto_layout_graph,

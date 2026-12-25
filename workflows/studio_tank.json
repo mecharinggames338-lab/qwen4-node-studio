@@ -1,0 +1,70 @@
+{
+  "tree_name": "Qwen4Tree",
+  "nodes": [
+    {
+      "id": 0,
+      "type": "Qwen4NodePrompt",
+      "name": "Prompt",
+      "location": [-600, 0],
+      "props": {
+        "prompt_text": "Студийный танк: детализированный корпус, башня с пушкой, гусеницы и катки. Студийное освещение, нейтральный фон, PBR-материалы (металл, краска, потёртости)."
+      }
+    },
+    {
+      "id": 1,
+      "type": "Qwen4NodeSceneContext",
+      "name": "SceneContext",
+      "location": [-600, -200],
+      "props": {}
+    },
+    {
+      "id": 2,
+      "type": "Qwen4NodeLLM",
+      "name": "LLM",
+      "location": [-200, 0],
+      "props": {}
+    },
+    {
+      "id": 3,
+      "type": "NodeReroute",
+      "name": "Reroute",
+      "location": [0, -100],
+      "props": {}
+    },
+    {
+      "id": 4,
+      "type": "Qwen4NodeExecCode",
+      "name": "ExecCode",
+      "location": [200, 0],
+      "props": {}
+    }
+  ],
+  "links": [
+    {
+      "from_node": "Prompt",
+      "from_socket": "Prompt",
+      "to_node": "LLM",
+      "to_socket": "Prompt"
+    },
+    {
+      "from_node": "SceneContext",
+      "from_socket": "Context",
+      "to_node": "LLM",
+      "to_socket": "Context"
+    },
+    {
+      "from_node": "LLM",
+      "from_socket": "Code",
+      "to_node": "Reroute",
+      "to_socket": "Input"
+    },
+    {
+      "from_node": "Reroute",
+      "from_socket": "Output",
+      "to_node": "ExecCode",
+      "to_socket": "Code",
+      "eff_from_node": "LLM",
+      "eff_from_socket": "Code"
+    }
+  ]
+}

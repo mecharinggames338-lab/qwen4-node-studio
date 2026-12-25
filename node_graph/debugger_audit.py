@@ -19,6 +19,7 @@ graph passed every static and runtime check.
 import bpy
 
 from . import node_status
+from .reroute import resolve_reroute_source, resolve_reroute_target
 
 # Service / meta nodes are never audited (they carry no pipeline data).
 META_BL_IDNAMES = frozenset({
@@ -47,14 +48,22 @@ def _is_meta(node):
 
 
 def _check_links(tree):
-    """Report existing links whose source/target socket types do not match."""
+    """Report existing links whose source/target socket types do not match.
+
+    Links crossing ``NodeReroute`` bend points are resolved through to the
+    real source/target sockets first: reroute sockets report a generic type
+    (e.g. ``NodeSocketColor``) and would otherwise produce false mismatches.
+    """
     errors = []
     for link in tree.links:
-        src, dst = link.from_socket, link.to_socket
+        src = resolve_reroute_source(link)
+        dst = resolve_reroute_target(link)
+        if src is None or dst is None:
+            continue
         if src.bl_idname != dst.bl_idname:
             errors.append(
-                f"Link {link.from_node.name}.{src.name} -> "
-                f"{link.to_node.name}.{dst.name}: incompatible socket types "
+                f"Link {src.node.name}.{src.name} -> "
+                f"{dst.node.name}.{dst.name}: incompatible socket types "
                 f"({src.bl_idname} -> {dst.bl_idname})")
     return errors
 

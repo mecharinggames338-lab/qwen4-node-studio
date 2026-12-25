@@ -1,0 +1,81 @@
+{
+  "tree_name": "Qwen4Tree",
+  "nodes": [
+    {
+      "id": 0,
+      "type": "Qwen4NodeSelectObject",
+      "name": "BaseSelect",
+      "location": [-800, 100],
+      "props": {}
+    },
+    {
+      "id": 1,
+      "type": "Qwen4NodeSelectObject",
+      "name": "CutterSelect",
+      "location": [-800, -150],
+      "props": {}
+    },
+    {
+      "id": 2,
+      "type": "Qwen4NodeBooleanKitbash",
+      "name": "Boolean",
+      "location": [-450, 0],
+      "props": {}
+    },
+    {
+      "id": 3,
+      "type": "Qwen4NodePBRFolderLoader",
+      "name": "PBR",
+      "location": [-100, 0],
+      "props": {}
+    },
+    {
+      "id": 4,
+      "type": "NodeReroute",
+      "name": "Reroute",
+      "location": [80, -100],
+      "props": {}
+    },
+    {
+      "id": 5,
+      "type": "Qwen4NodeGameDevPrep",
+      "name": "GameDevPrep",
+      "location": [250, 0],
+      "props": {}
+    }
+  ],
+  "links": [
+    {
+      "from_node": "BaseSelect",
+      "from_socket": "Object",
+      "to_node": "Boolean",
+      "to_socket": "Base"
+    },
+    {
+      "from_node": "CutterSelect",
+      "from_socket": "Object",
+      "to_node": "Boolean",
+      "to_socket": "Cutter"
+    },
+    {
+      "from_node": "Boolean",
+      "from_socket": "Base",
+      "to_node": "PBR",
+      "to_socket": "Target"
+    },
+    {
+      "from_node": "PBR",
+      "from_socket": "Target",
+      "to_node": "Reroute",
+      "to_socket": "Input"
+    },
+    {
+      "from_node": "Reroute",
+      "from_socket": "Output",
+      "to_node": "GameDevPrep",
+      "to_socket": "Object",
+      "eff_from_node": "PBR",
+      "eff_from_socket": "Target"
+    }
+  ]
+}

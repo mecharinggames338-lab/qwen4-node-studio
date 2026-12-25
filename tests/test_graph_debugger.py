@@ -130,9 +130,10 @@ def test_check_links_mismatch():
     from bl_ext.user_default.qwen4_node_studio.node_graph import debugger_audit
 
     class StubSock:
-        def __init__(self, name, bl_idname):
+        def __init__(self, name, bl_idname, node=None):
             self.name = name
             self.bl_idname = bl_idname
+            self.node = node
 
     class StubNode:
         def __init__(self, name):
@@ -152,10 +153,10 @@ def test_check_links_mismatch():
 
     src = StubNode("SrcNode")
     dst = StubNode("DstNode")
-    ok = StubLink(src, StubSock("Prompt", "NodeSocketString"),
-                  dst, StubSock("Prompt", "NodeSocketString"))
-    bad = StubLink(src, StubSock("Prompt", "NodeSocketString"),
-                   dst, StubSock("Code", "NodeSocketObject"))
+    ok = StubLink(src, StubSock("Prompt", "NodeSocketString", src),
+                  dst, StubSock("Prompt", "NodeSocketString", dst))
+    bad = StubLink(src, StubSock("Prompt", "NodeSocketString", src),
+                   dst, StubSock("Code", "NodeSocketObject", dst))
     tree = StubTree([ok, bad])
 
     errors = debugger_audit.audit_graph(tree)

@@ -48,6 +48,8 @@ _PROP_STATUS = "_q4_status"
 _PROP_ERROR = "_q4_error"
 _PROP_TEXT = "_q4_preview_text"
 _PROP_IMAGE = "_q4_preview_image"
+_PROP_TIME = "_q4_time"
+_PROP_TIME_CACHED = "_q4_time_cached"
 
 # Preview storage limits — keep the .blend small and the node compact.
 _PREVIEW_MAX_DIM = 320     # longest side of the stored thumbnail, in pixels
@@ -89,6 +91,29 @@ def set_error(node, text):
 def get_error(node):
     """Return the last error message ("" when none)."""
     return node.get(_PROP_ERROR, "") or ""
+
+
+def set_timing(node, elapsed, cached=False):
+    """Persist the execution time (seconds) of *node* for the status row.
+
+    ``elapsed`` is the wall-clock duration measured by the executor with
+    ``time.perf_counter()``; ``cached`` marks a cache hit (shown as 0.00s).
+    """
+    try:
+        node[_PROP_TIME] = float(elapsed)
+        node[_PROP_TIME_CACHED] = bool(cached)
+    except (TypeError, AttributeError, ValueError):
+        pass
+
+
+def get_timing(node):
+    """Return ``(elapsed_seconds, cached)`` for *node* (``(0.0, False)`` when unset)."""
+    try:
+        elapsed = float(node.get(_PROP_TIME, 0.0) or 0.0)
+        cached = bool(node.get(_PROP_TIME_CACHED, False))
+    except (TypeError, AttributeError, ValueError):
+        elapsed, cached = 0.0, False
+    return elapsed, cached
 
 
 def set_preview_text(node, text):
@@ -229,7 +254,7 @@ def capture_output(node, name, value):
 
 
 def clear_node_state(node):
-    """Reset status + error + previews back to a clean IDLE state.
+    """Reset status + error + previews + timing back to a clean IDLE state.
 
     Mirrors the executor's colour restore contract (executor.py:252/381):
     the node returns to its pristine look before a fresh run begins.
@@ -238,6 +263,7 @@ def clear_node_state(node):
     set_error(node, "")
     set_preview_text(node, "")
     set_preview_image(node, "")
+    set_timing(node, 0.0, cached=False)
 
 
 # ---------------------------------------------------------------------------
@@ -296,15 +322,24 @@ def decode_image_to_icon(image_b64, node_name="Qwen4_NodePreview"):
 # ---------------------------------------------------------------------------
 
 def draw_status_indicator(layout, node):
-    """Draw a compact status row (icon + label) at the top of the node body."""
+    """Draw a compact status row (icon + label + timing) at the top of the node.
+
+    The label reads ``"Done (1.84s)"`` / ``"Cached (0.00s)"`` once the node
+    has been executed; plain ``"Running"`` / ``"Error"`` otherwise.
+    """
     status = get_status(node)
     if status == NodeStatus.IDLE:
         return  # nothing to show when idle
 
     icon = STATUS_ICONS.get(status, "NONE")
+    elapsed, cached = get_timing(node)
+    if status == NodeStatus.DONE:
+        label = f"Done ({elapsed:.2f}s)" if not cached else "Cached (0.00s)"
+    else:
+        label = status.value
     row = layout.row()
     row.label(text="", icon=icon)
-    row.label(text=status.value)
+    row.label(text=label)
 
 
 def draw_error_box(layout, node):

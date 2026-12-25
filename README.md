@@ -2,7 +2,7 @@
 
 # Qwen4 Comfy &amp; Node Studio
 
-**v6.1** — *Native ComfyUI-Style Visual Node Graph &amp; Multimodal AI Production Suite for Blender 5.1*
+**v7.0** — *Native ComfyUI-Style Visual Node Graph &amp; Multimodal AI Production Suite for Blender 5.1*
 
 [![Blender](https://img.shields.io/badge/Blender-5.0%2B-F5792A?style=flat-square)](https://www.blender.org/)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
