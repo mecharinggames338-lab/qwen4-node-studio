@@ -1898,18 +1898,21 @@ class Qwen4NodeRenderOutput(Qwen4Node):
             print(f"[Qwen4] RenderOutput: camera aim failed: {e}")
 
     def _setup_glare(self, scene):
-        """Insert a FOG_GLOW Glare node into the scene compositor.
+        """Insert a Fog Glow Glare node into the scene compositor.
 
-        Blender 5.1 removed the legacy ``Scene.node_tree`` compositor tree
-        (compositing moved to ``Scene.compositing_node_group``).  When the
-        legacy tree is unavailable we skip the glare gracefully instead of
+        Blender 5.1 moved compositing from the legacy ``Scene.node_tree`` to
+        ``Scene.compositing_node_group`` (a ``CompositorNodeTree`` node group),
+        replaced ``CompositorNodeComposite`` with ``NodeGroupOutput`` and
+        turned the Glare node's mode/quality properties into menu sockets
+        (``Type`` accepts display names such as ``'Fog Glow'``).  When the
+        compositor cannot be prepared we skip the glare gracefully instead of
         raising, so the render still completes without bloom.
         """
-        tree = getattr(scene, "node_tree", None)
+        tree = getattr(scene, "compositing_node_group", None)
         if tree is None:
-            print("[Qwen4] RenderOutput: scene compositor tree unavailable "
-                  "(Blender 5.1 API change); skipping glare/bloom.")
-            return
+            tree = bpy.data.node_groups.new(
+                name="Qwen4_Compositor", type='CompositorNodeTree')
+            scene.compositing_node_group = tree
         nodes = tree.nodes
         links = tree.links
 
@@ -1917,10 +1920,10 @@ class Qwen4NodeRenderOutput(Qwen4Node):
         if rlayers is None:
             rlayers = nodes.new('CompositorNodeRLayers')
             rlayers.location = (-400, 0)
-        composite = next((n for n in nodes if n.type == 'COMPOSITE'), None)
-        if composite is None:
-            composite = nodes.new('CompositorNodeComposite')
-            composite.location = (400, 0)
+        group_out = next((n for n in nodes if n.type == 'GROUP_OUTPUT'), None)
+        if group_out is None:
+            group_out = nodes.new('NodeGroupOutput')
+            group_out.location = (400, 0)
         for n in list(nodes):
             if n.name.startswith("Qwen4_Glare"):
                 nodes.remove(n)
@@ -1928,13 +1931,16 @@ class Qwen4NodeRenderOutput(Qwen4Node):
         glare = nodes.new('CompositorNodeGlare')
         glare.name = "Qwen4_Glare"
         glare.location = (0, 0)
+        # Blender 5.1: glare mode is a menu socket with display-name values.
         try:
-            glare.glare_type = 'FOG_GLOW'
-        except (TypeError, AttributeError) as e:
-            print(f"[Qwen4] RenderOutput: glare_type set failed: {e}")
+            glare.inputs['Type'].default_value = 'Fog Glow'
+        except (TypeError, AttributeError, KeyError) as e:
+            print(f"[Qwen4] RenderOutput: glare Type socket set failed: {e}")
         try:
             links.new(rlayers.outputs['Image'], glare.inputs['Image'])
-            links.new(glare.outputs['Image'], composite.inputs['Image'])
+            out_sock = group_out.inputs[0] if len(group_out.inputs) else None
+            if out_sock is not None:
+                links.new(glare.outputs['Image'], out_sock)
         except Exception as e:  # noqa: BLE001
             print(f"[Qwen4] RenderOutput: glare link failed: {e}")
 
