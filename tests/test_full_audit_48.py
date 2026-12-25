@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Full 48-node stress audit for Qwen4 Comfy & Node Studio (Blender 5.1).
+"""Full 50-node stress audit for Qwen4 Comfy & Node Studio (Blender 5.1).
 
 Prepares a real test scene (mesh + material + UV, armature, empty, text),
 then creates *every* registered ``Qwen4Node*`` node and:

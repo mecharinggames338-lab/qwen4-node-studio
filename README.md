@@ -2,7 +2,7 @@
 
 # Qwen4 Comfy &amp; Node Studio
 
-**v7.0** — *Native ComfyUI-Style Visual Node Graph &amp; Multimodal AI Production Suite for Blender 5.1*
+**v8.0** — *Native ComfyUI-Style Visual Node Graph &amp; Multimodal AI Production Suite for Blender 5.1*
 
 [![Blender](https://img.shields.io/badge/Blender-5.0%2B-F5792A?style=flat-square)](https://www.blender.org/)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
@@ -19,7 +19,7 @@ A **native, ComfyUI-style visual node graph &amp; multimodal AI production suite
 
 **Qwen4 Comfy &amp; Node Studio** turns Blender's node editor into a ComfyUI-like production pipeline:
 
-- **48 native nodes** across 10 categories — AI, Animation, Builders, Geometry, Materials, Optimization, Other, Rendering, Scene, Simulation.
+- **50 native nodes** across 10 categories — AI, Animation, Builders, Geometry, Materials, Optimization, Other, Rendering, Scene, Simulation.
 - **AI Graph Architect** — describe a pipeline in plain text and get a fully wired, auto-laid-out node graph.
 - **Multimodal AI** — the assistant sees your viewport (360° multi-view capture) and can read/write files, run shell commands and control Blender through a live bridge.
 - **Zero external dependencies** — pure `bpy` + Python stdlib.
@@ -81,7 +81,7 @@ Every node caches its output keyed by a **content hash of its own inputs and pro
 A ComfyUI/Unreal-style quick-add menu (`ui/node_search_palette.py`):
 
 - Opens via `bpy.ops.node.qwen4_search_palette` (bind to a keymap of your choice in Blender preferences).
-- Live fuzzy filtering by name / description / category across all 48 nodes.
+- Live fuzzy filtering by name / description / category across all 50 nodes.
 - **Link-drop mode**: drag a link from an output socket and drop it on empty space — the palette opens pre-filtered to *compatible socket types*.
 - Keyboard-first: `↑`/`↓` navigate, `Enter`/`Tab` confirm, `Esc` cancel.
 
@@ -130,7 +130,7 @@ The flagship feature (`node_graph/node_architect.py`):
 
 ---
 
-## 📦 Node Reference (48 nodes)
+## 📦 Node Reference (50 nodes)
 
 ### 🤖 AI (10 nodes)
 
@@ -163,7 +163,7 @@ The flagship feature (`node_graph/node_architect.py`):
 | `Qwen4NodeExecCode` | Execute Code | Executes received Python code with auto-fix retry loop (max 3 attempts). | `Code` (String) | `Result` (String), `Log` (String) |
 | `Qwen4NodeGameDevPrep` | GameDev Prep | Game-dev preparation: Smart UV, normals, Color ID, UCX_ collision. | `Object` (Object) | `Result` (String) |
 
-### 📐 Geometry (12 nodes)
+### 📐 Geometry (13 nodes)
 
 | Node ID | Label | Description | Inputs | Outputs |
 |---------|-------|-------------|--------|---------|
@@ -172,6 +172,7 @@ The flagship feature (`node_graph/node_architect.py`):
 | `Qwen4NodeCurveArchitect` | Curve & Pipe Architect | Non-blocking LLM node generating curve splines and pipes. | `Prompt` (String), `Target` (Object) | `Code` (String) |
 | `Qwen4NodeGeoNodes` | Geometry Nodes Builder | Generate Geometry Nodes modifier with specialized prompt. | `Prompt` (String), `Context` (String), `Target` (Object) | `Code` (String) |
 | `Qwen4NodeGreebleDetailer` | Sci-Fi Greeble & Panels | Add technical sci-fi panel greeble to a mesh via Geometry Nodes. | `Target` (Object) | `Target` (Object) |
+| `Qwen4NodeMoGraphEffector` | MoGraph Field Effector | Scatter a grid of instances scaled and offset in Z by distance to an effector empty (waves / arrays). | `Target` (Object) | `Target` (Object) |
 | `Qwen4NodeMeshPolish` | Mesh Polish & Pivot | Mesh cleanup and pivot adjustment. | `Target` (Object) | `Target` (Object) |
 | `Qwen4NodePromptCombiner` | Prompt Combiner | Combine multiple prompts into one unified request. | `Main Prompt` (String), `Style / Rules` (String) | `Combined` (String) |
 | `Qwen4NodeSelectObject` | Select Object | Pick any scene object via eyedropper. | — | `Object` (Object) |
@@ -222,11 +223,12 @@ The flagship feature (`node_graph/node_architect.py`):
 | `Qwen4NodeGlobalHub` | Global Parameter Hub | Broadcast shared project parameters (name / export dir / seed). | `Trigger` (Virtual) | `ProjectName` (String), `ExportDir` (String), `Seed` (String) |
 | `Qwen4NodeSceneOrganizer` | Collection & Prefab Group | Group an asset (and its UCX collision) into a dedicated collection. | `Target` (Object) | `Target` (Object) |
 
-### 🌊 Simulation (3 nodes)
+### 🌊 Simulation (4 nodes)
 
 | Node ID | Label | Description | Inputs | Outputs |
 |---------|-------|-------------|--------|---------|
 | `Qwen4NodeAudioReactor` | Audio-Reactive Animator | Animate a target's transform from an audio file's amplitude envelope. | `Target` (Object) | `Target` (Object) |
+| `Qwen4NodeMantaflowSim` | Mantaflow Fluid & Smoke | Build an auto-baked Mantaflow domain (dense smoke, fire & explosion, or liquid splash) with a volumetric material. | `Target` (Object) | `Target` (Object) |
 | `Qwen4NodePhysicsSim` | Physics & Cloth Sim | Apply a cloth / rigid-body / collision modifier and bake the result. | `Target` (Object) | `Target` (Object) |
 | `Qwen4NodeVFXParticles` | Particle & VFX Emitter | Emit a stylised particle effect (sparks, steam or falling drops). | `Target` (Object) | `Target` (Object) |
 
@@ -301,7 +303,7 @@ The flagship feature (`node_graph/node_architect.py`):
 
 ## 📄 License
 
-MIT License — see [LICENSE](LICENSE).
+GPL-3.0-or-later — see [LICENSE](LICENSE).
 
 ---
 

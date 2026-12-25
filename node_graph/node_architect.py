@@ -225,6 +225,7 @@ def _get_system_prompt():
         "R2 VISUAL QC LOOP: after the build Qwen4NodeExecCode ALWAYS add a vision loop - Qwen4NodeMultiViewVision captures the object and its 'Image' output feeds Qwen4NodeImagePreview AND Qwen4NodeVisionCritic 'Image'; the generated code feeds VisionCritic 'Code' and the prompt feeds VisionCritic 'Prompt'; VisionCritic 'Code' then feeds a second Qwen4NodeExecCode that applies the fix. (Qwen4NodeIterativeRefiner is an acceptable one-node alternative.)\n"
         "R3 GAME-DEV EXPORT: for game assets chain Qwen4NodeMeshPolish -> Qwen4NodeGameDevPrep -> Qwen4NodeBatchExport (set export_format to FBX or GLB).\n"
         "R4 RENDER & PREVIEW: to present the result set up lighting/world with Qwen4NodeWorldEnv or Qwen4NodeStudioLightCam (its 'Code' output -> Qwen4NodeExecCode), then Qwen4NodeRenderOutput or Qwen4NodeVideoRender -> Qwen4NodeImagePreview.\n"
+        "R5 MOTION & VFX: for motion-design waves / arrays / staggered grids use Qwen4NodeMoGraphEffector (grid of instances scaled and offset in Z by distance to an effector empty — set grid_x/grid_y/spacing/falloff_radius/push_z). For realistic smoke, fire & explosion or liquid splash use Qwen4NodeMantaflowSim (set sim_preset to SMOKE / FIRE / LIQUID, resolution and target_frame; it builds an auto-baked domain with a volumetric material). Both take an Object 'Target' in and return an Object 'Target' out.\n"
         "\n"
         "EXAMPLE 1 - stylized character with a 360-degree visual QC loop (R1+R2):\n"
         + _FEWSHOT_QC + "\n\n"

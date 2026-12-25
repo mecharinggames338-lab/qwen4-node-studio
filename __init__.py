@@ -17,7 +17,7 @@ without restarting Blender (e.g., after Reload Scripts or re-enabling).
 bl_info = {
     "name": "Qwen4 Comfy & Node Studio",
     "author": "mecharing",
-    "version": (7, 0, 0),
+    "version": (8, 0, 0),
     "blender": (5, 0, 0),
     "location": "View3D > Sidebar > Qwen4",
     "description": "AI-powered node-based 3D content generation pipeline",

@@ -28,6 +28,7 @@ from . import (
     nodes_v3,
     nodes_v4,
     nodes_v6,
+    nodes_v8,
     sockets,
     tree,
 )
@@ -119,7 +120,9 @@ def _add_qwen4_nodes_to_menu(self, context):
     row.operator("node.add_node", text="Cycles Render & Post-FX", icon='CAMERA_DATA').type = "Qwen4NodeRenderOutput"
     row = box.row()
     row.operator("node.add_node", text="Particle & VFX Emitter", icon='PHYSICS').type = "Qwen4NodeVFXParticles"
+    row.operator("node.add_node", text="Mantaflow Fluid & Smoke", icon='MOD_FLUIDSIM').type = "Qwen4NodeMantaflowSim"
     row.operator("node.add_node", text="Surface Scatter (GN)", icon='GROUP').type = "Qwen4NodeSurfaceScatter"
+    row.operator("node.add_node", text="MoGraph Field Effector", icon='MOD_ARRAY').type = "Qwen4NodeMoGraphEffector"
     row.operator("node.add_node", text="Animation Video Render", icon='RENDER_ANIMATION').type = "Qwen4NodeVideoRender"
     row = box.row()
     row.operator("node.add_node", text="Boolean & Kitbash", icon='MOD_BOOLEAN').type = "Qwen4NodeBooleanKitbash"
@@ -177,22 +180,26 @@ def register():
     for cls in nodes_v6.CLASSES:
         safe_register_class(cls)
 
-    # 10. Node Architect (AI Graph Generator)
+    # 10. v8.0 Motion & Mantaflow VFX Suite nodes
+    for cls in nodes_v8.CLASSES:
+        safe_register_class(cls)
+
+    # 11. Node Architect (AI Graph Generator)
     for cls in node_architect.CLASSES:
         safe_register_class(cls)
 
-    # 11. Graph Debugger (Test & Auto-Fix)
+    # 12. Graph Debugger (Test & Auto-Fix)
     for cls in node_debugger.CLASSES:
         safe_register_class(cls)
 
-    # 12. Executor
+    # 13. Executor
     for cls in executor.CLASSES:
         safe_register_class(cls)
 
-    # 13. Add nodes to NODE_MT_add menu
+    # 14. Add nodes to NODE_MT_add menu
     bpy.types.NODE_MT_add.append(_add_qwen4_nodes_to_menu)
 
-    # 14. Start history polling
+    # 15. Start history polling
     history.start_polling()
 
 
@@ -224,35 +231,39 @@ def unregister():
     for cls in reversed(nodes_v6.CLASSES):
         safe_unregister_class(cls)
 
-    # 5. v4.0 Procedural & Sculpting Suite nodes
+    # 5. v8.0 Motion & Mantaflow VFX Suite nodes
+    for cls in reversed(nodes_v8.CLASSES):
+        safe_unregister_class(cls)
+
+    # 6. v4.0 Procedural & Sculpting Suite nodes
     for cls in reversed(nodes_v4.CLASSES):
         safe_unregister_class(cls)
 
-    # 6. v3.0 Production & Kitbash Suite nodes
+    # 7. v3.0 Production & Kitbash Suite nodes
     for cls in reversed(nodes_v3.CLASSES):
         safe_unregister_class(cls)
 
-    # 7. Extended nodes
+    # 8. Extended nodes
     for cls in reversed(nodes_extended.CLASSES):
         safe_unregister_class(cls)
 
-    # 8. Builder nodes
+    # 9. Builder nodes
     for cls in reversed(nodes_builders.CLASSES):
         safe_unregister_class(cls)
 
-    # 9. AI nodes
+    # 10. AI nodes
     for cls in reversed(nodes_ai.CLASSES):
         safe_unregister_class(cls)
 
-    # 10. Tree type + scene props
+    # 11. Tree type + scene props
     safe_del_scene_property("qwen4_props")
     for cls in reversed(tree.CLASSES):
         safe_unregister_class(cls)
 
-    # 11. Node status / preview operators
+    # 12. Node status / preview operators
     for cls in reversed(node_status.CLASSES):
         safe_unregister_class(cls)
 
-    # 12. Sockets
+    # 13. Sockets
     for cls in reversed(sockets.CLASSES):
         safe_unregister_class(cls)

@@ -80,6 +80,7 @@ _CATEGORY_MAP: dict[str, str] = {
     "Qwen4NodeMeshPolish": "Geometry",
     "Qwen4NodeSurfaceScatter": "Geometry",
     "Qwen4NodeTerrainBuilder": "Geometry",
+    "Qwen4NodeMoGraphEffector": "Geometry",
     # Materials / Shading
     "Qwen4NodeShaderPBR": "Materials",
     "Qwen4NodePBRFolderLoader": "Materials",
@@ -106,6 +107,7 @@ _CATEGORY_MAP: dict[str, str] = {
     "Qwen4NodePhysicsSim": "Simulation",
     "Qwen4NodeVFXParticles": "Simulation",
     "Qwen4NodeAudioReactor": "Simulation",
+    "Qwen4NodeMantaflowSim": "Simulation",
     # Optimization
     "Qwen4NodeAutoLOD": "Optimization",
 }
